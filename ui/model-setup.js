@@ -9,13 +9,18 @@ export class ModelSetup {
     this.requestError = "";
     this.requesting = false;
     this.label = document.querySelector("#setup-model");
+    this.footerStatus = document.querySelector("#footer-model-status");
     this.cancelButton = document.querySelector("#model-download-cancel");
     this.retryButton = document.querySelector("#model-download-retry");
     this.cancelButton.addEventListener("click", () => this.cancel());
     this.retryButton.addEventListener("click", () => this.download());
   }
   get downloading() { return ["starting", "downloading", "verifying", "cancelling"].includes(this.status.state); }
+  get loadingOnly() {
+    return !this.requesting && !this.downloading && !this.requestError && !["error", "cancelled"].includes(this.status.state) && this.modelState === "loading";
+  }
   get visible() {
+    if (this.loadingOnly) return false;
     return this.requesting || this.downloading || Boolean(this.requestError) || ["error", "cancelled"].includes(this.status.state) || this.modelState !== "ready";
   }
   update(status) {
@@ -43,6 +48,11 @@ export class ModelSetup {
     this.label.hidden = !this.visible;
     this.label.textContent = text;
     this.label.title = text;
+    if (this.footerStatus) {
+      this.footerStatus.hidden = !this.loadingOnly;
+      this.footerStatus.textContent = this.loadingOnly ? text : "";
+      this.footerStatus.title = this.loadingOnly ? text : "";
+    }
     this.cancelButton.hidden = !this.downloading;
     this.cancelButton.disabled = ["verifying", "cancelling"].includes(s.state);
     this.retryButton.hidden = !this.visible || this.downloading || this.requesting || !s.uses_default || this.modelState === "loading" || (s.state === "complete" && this.modelState !== "error" && !this.requestError);

@@ -16,7 +16,8 @@ export class PermissionSetup {
   render() {
     const missing = (this.report?.checks || []).filter(check => check.required && !check.ready);
     const modelVisible = Boolean(this.model?.visible);
-    this.panel.hidden = !modelVisible && (this.ready || (!this.report && !this.lastError && !this.busy));
+    const onlyModelLoading = Boolean(this.model?.loadingOnly) && !this.busy && !this.lastError && missing.every(check => check.id === "model");
+    this.panel.hidden = onlyModelLoading || (!modelVisible && (this.ready || (!this.report && !this.lastError && !this.busy)));
     this.panel.setAttribute("aria-busy", String(this.busy));
     const names = { microphone: "microphone", desktop: "desktop input", shortcut: "global shortcut", model: "transcription model" };
     const required = missing.map(check => names[check.id] || check.label).join(", ");
