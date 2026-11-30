@@ -158,7 +158,9 @@ body.compact footer { padding: 3px 8px; min-height: 0; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .card .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 12px; min-height: 40px; }
 .card .setting-row + .setting-row, .card .advanced-rows .setting-row:first-child { border-top: 1px solid var(--line); }
-.card .setting-row > label, .card .setting-row > span:first-child { flex: 1; color: var(--text); font-size: 13px; font-weight: 400; }
+.card .setting-row > label, .card .setting-row > span:first-child { flex: 1; display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; font-weight: 400; }
+.help-badge { display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--muted); opacity: .7; cursor: help; border-radius: 50%; transition: opacity .12s ease, color .12s ease; }
+.help-badge:hover, .help-badge:focus-visible { opacity: 1; color: var(--text); }
 .card .setting-row > label { cursor: default; }
 .card .setting-row > input:not([type=checkbox]), .card .setting-row > select { width: min(52%, 320px); min-width: 110px; }
 .card .card-note { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 11.5px; border-top: 1px solid var(--line); }

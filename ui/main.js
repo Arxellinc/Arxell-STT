@@ -137,42 +137,62 @@ const SECTIONS = [
   },
 ];
 
-// Brief hover descriptions for each setting title.
+// Brief hover descriptions explaining what each setting does and its runtime impact.
 const TIPS = {
-  microphone: "Audio input device used for dictation.",
-  "advanced.backend": "Auto prefers the GPU and falls back to the CPU once at load.",
-  "advanced.stream_preset": "Efficient uses a responsive first utterance, then larger chunks to save compute. Responsive keeps the smaller chunks throughout.",
-  "advanced.vad_gating": "Decode only speech. Saves compute and finalizes text when you pause.",
-  "advanced.cues_enabled": "Use pause-delimited words such as over, out and cancel.",
-  "advanced.cue.end_phrase": "Saying this phrase alone ends dictation without submitting.",
-  "advanced.cue.submit_phrase": "Saying this phrase ends dictation and activates the field.",
-  "advanced.cue.cancel_phrase": "Saying this phrase discards the session.",
-  "advanced.cue.pre_gap_ms": "Silence required before a cue word is treated as a control.",
-  "advanced.cue.confirm_ms": "Silence after a cue before its action is applied.",
-  "advanced.cue.text_grace_ms": "How long to wait for recognition before giving up on a cue.",
-  "advanced.cue.inactivity_ms": "End the session after this much silence.",
-  "advanced.cue.max_cue_ms": "Longer phrases are dictated as text, not treated as cues.",
-  "advanced.vad_threshold": "Higher values ignore more background noise but may clip quiet speech.",
-  "advanced.speech_hold_ms": "Keep speech active briefly after the last detected voice frame.",
-  "advanced.max_session_seconds": "Hard limit for a single dictation session.",
-  "advanced.diagnostics": "Print timing and resource details to the console.",
-  "model-select": "Choose the transcription model used for dictation.",
-  install: "Download the selected model with verification and cancel.",
-  file: "Verify the model hash or unload it from memory.",
-  model_path: "Path to the verified Parakeet GGUF file.",
-  "advanced.idle_unload_seconds": "Unload the model after inactivity. 0 keeps it loaded.",
-  shortcut: "Press to start dictation from another app. It stops automatically after silence; press again to finish early. Leave blank to disable.",
-  cancel_key: "Key to cancel the current session.",
-  "advanced.desktop_enabled": "Stream committed words into one verified external text field. Focus discovery does not block recording.",
-  "advanced.terminal_enabled": "Type characters available in the active keyboard layout into a verified terminal. Unacknowledged Unicode remapping is refused. Never sends Enter, Escape, Tab or other control keys.",
-  "advanced.x11_keyboard_enabled": "X11 sessions cannot show a system permission dialog. Enable to let Arxell type into other applications on X11 using the standard XTest mechanism; focus is verified before each chunk.",
-  "advanced.submit_enabled": "Allow activation of the field after a submit cue.",
-  "advanced.submit_key": "Action used to submit after inserting text.",
-  "advanced.api_enabled": "Serve local transcription requests over loopback.",
-  "advanced.api_port": "Loopback port for the local API.",
-  "advanced.api_max_seconds": "Maximum audio accepted per API request.",
-  "api-token": "Bearer token required by local API clients.",
+  microphone: "Audio input device used for dictation. Changing it applies on the next session.",
+  "advanced.backend": "Auto uses your GPU (Vulkan/Metal) for low latency and falls back to CPU once if GPU load fails. Reloads the model when changed.",
+  "advanced.stream_preset": "Trades latency for accuracy and CPU/GPU load: Responsive streams fastest (0.72 s lookahead), Efficient balances speed and compute (1.2 s), Accurate maximizes accuracy (2.1 s).",
+  "advanced.vad_gating": "Decodes only when speech is detected. Cuts idle CPU/GPU usage and finalizes utterances cleanly at pauses.",
+  "advanced.cues_enabled": "Enables pause-delimited voice commands (end/cancel). Off by default so ordinary words never stop dictation unexpectedly.",
+  "advanced.cue.end_phrase": "Spoken alone after a pause, ends the current dictation session cleanly without sending Enter.",
+  "advanced.cue.submit_phrase": "Legacy phrase reserved for ending dictation; automatic Enter submission is disabled for safety.",
+  "advanced.cue.cancel_phrase": "Spoken alone after a pause, aborts dictation and discards the in-app transcript.",
+  "advanced.cue.pre_gap_ms": "Minimum silence before a phrase can be treated as a spoken control. Higher values prevent accidental triggers mid-sentence.",
+  "advanced.cue.confirm_ms": "Silence required after a spoken control before it triggers. Higher values reduce false triggers at the cost of slower stop response.",
+  "advanced.cue.text_grace_ms": "Time to wait for final speech recognition before deciding a pause-delimited phrase is not a control.",
+  "advanced.cue.inactivity_ms": "Automatically stops a dictation session after this many milliseconds of continuous silence.",
+  "advanced.cue.max_cue_ms": "Maximum spoken duration for a control phrase; longer speech is always dictated as normal text.",
+  "advanced.vad_threshold": "Voice activity sensitivity (0.05–0.95). Higher values ignore background noise but may clip soft voices; lower values catch quiet speech.",
+  "advanced.speech_hold_ms": "Keeps recording active briefly after speech stops. Reduces mid-word clipping but adds the same delay to pause detection.",
+  "advanced.utterance_end_ms": "Silence duration that finalizes an utterance when spoken controls are off. Shorter values commit text faster; longer values allow thinking pauses.",
+  "advanced.max_session_seconds": "Hard safety cap for one dictation session so an unattended microphone never records indefinitely.",
+  "advanced.diagnostics": "Prints recognition timing, real-time factor, and buffer stats to the console for troubleshooting. No transcript text is logged.",
+  "model-select": "Selects which speech recognition model Arxell loads for local transcription.",
+  install: "Downloads the curated model with SHA-256 verification and cancel/resume support.",
+  file: "Re-verifies the model file's SHA-256 hash on disk or unloads it from RAM/VRAM.",
+  model_path: "Filesystem path to a compatible Parakeet GGUF model file. Changing it reloads the engine.",
+  "advanced.idle_unload_seconds": "Frees RAM/VRAM by unloading the model after this many idle seconds (0 keeps it loaded for instant startup).",
+  shortcut: "Global key or chord to start/stop dictation from any app. Leave blank to use the in-app mic button only.",
+  shortcut_mode: "Toggle starts on one press and stops on the next (or silence). Hold records only while held and delivers text on release.",
+  "shortcut-permission": "Re-requests desktop global shortcut authorization if your shortcut stops working outside Arxell.",
+  cancel_key: "Key that aborts the active session. Bare Escape works in-app only; modified Escape works globally where supported.",
+  "advanced.desktop_enabled": "Streams committed dictation directly into the focused third-party app. Turning this off keeps dictation strictly in-app.",
+  "advanced.smart_formatting": "Converts spoken punctuation ('exclamation point', 'question mark', 'open quote') and spoken numbers ('one two three', 'twenty five dollars') into symbols and digits.",
+  "advanced.terminal_enabled": "Allows typing safe printable text into terminals. Control keys, Enter, Tab, and Escape are never sent.",
+  "advanced.x11_keyboard_enabled": "Opt-in XTest keyboard delivery for X11 sessions (which have no system permission dialog). Focus is verified before each chunk.",
+  "desktop-permission": "Grants Wayland keyboard access so Arxell can type into browsers, Electron apps, and terminals. Consent is remembered across restarts.",
+  history_limit: "Maximum past transcriptions stored locally on disk. Lowering this permanently trims older entries; Unlimited caps at 10,000.",
+  "clear-history": "Permanently deletes all saved past transcriptions while leaving your current active draft untouched.",
+  "advanced.api_enabled": "Starts a local loopback-only WebSocket transcription server for developer tools. Clients cannot control desktop typing.",
+  "advanced.api_port": "Localhost TCP port for the local API server. Applies when saved.",
+  "advanced.api_max_seconds": "Maximum audio length accepted in a single local API request.",
+  "api-token": "Bearer token required by local API clients. Regenerating immediately disconnects existing clients.",
 };
+
+const HELP_ICON_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" d="M6.2 6.2a1.9 1.9 0 1 1 2.7 1.7c-.6.3-.9.7-.9 1.3"/><circle cx="8" cy="11.4" r=".75" fill="currentColor"/></svg>';
+
+function attachHelp(labelElement, tipKey) {
+  const tip = TIPS[tipKey];
+  if (!tip) return;
+  const badge = document.createElement("span");
+  badge.className = "help-badge";
+  badge.tabIndex = 0;
+  badge.setAttribute("role", "img");
+  badge.setAttribute("aria-label", tip);
+  badge.dataset.tip = tip;
+  badge.innerHTML = HELP_ICON_SVG;
+  labelElement.append(badge);
+}
 
 function get(object, path) { return path.split(".").reduce((value, key) => value[key], object); }
 function set(object, path, value) {
@@ -197,6 +217,7 @@ function controlRow(entry) {
     row.id = "shortcut-permission-row";
     const label = document.createElement("span");
     label.textContent = "Global shortcut permission";
+    attachHelp(label, "shortcut-permission");
     const button = document.createElement("button");
     button.type = "button";
     button.id = "shortcut-permission";
@@ -212,6 +233,7 @@ function controlRow(entry) {
   if (entry.custom === "desktop-permission") {
     const label = document.createElement("span");
     label.textContent = "System keyboard access";
+    attachHelp(label, "desktop-permission");
     const actions = document.createElement("span");
     actions.className = "inline";
     actions.innerHTML = '<span id="desktop-keyboard-status" role="status"></span><button type="button" id="desktop-permission">Grant access</button><button type="button" id="desktop-refresh">Refresh status</button>';
@@ -221,6 +243,7 @@ function controlRow(entry) {
   if (entry.custom === "clear-history") {
     const label = document.createElement("span");
     label.textContent = "Saved history";
+    attachHelp(label, "clear-history");
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Clear history";
@@ -241,7 +264,7 @@ function controlRow(entry) {
     const label = document.createElement("label");
     label.htmlFor = "model-choice";
     label.textContent = "Model";
-    label.dataset.tip = TIPS["model-select"];
+    attachHelp(label, "model-select");
     const select = document.createElement("select");
     select.id = "model-choice";
     row.append(label, select);
@@ -252,7 +275,7 @@ function controlRow(entry) {
     row.hidden = true;
     const label = document.createElement("span");
     label.textContent = "Model installation";
-    label.dataset.tip = TIPS.install;
+    attachHelp(label, "install");
     const actions = document.createElement("span");
     actions.className = "inline";
     actions.innerHTML = '<button type="button" id="download" class="accent-button">Download now</button><button type="button" id="cancel-download" hidden>Cancel</button>';
@@ -262,7 +285,7 @@ function controlRow(entry) {
   if (entry.custom === "file") {
     const label = document.createElement("span");
     label.textContent = "Model file";
-    label.dataset.tip = TIPS.file;
+    attachHelp(label, "file");
     const actions = document.createElement("span");
     actions.className = "inline";
     actions.innerHTML = '<button type="button" id="verify">Verify</button><button type="button" id="unload">Unload</button>';
@@ -272,7 +295,7 @@ function controlRow(entry) {
   if (entry.custom === "api-token") {
     const label = document.createElement("span");
     label.textContent = "Access token";
-    label.dataset.tip = TIPS["api-token"];
+    attachHelp(label, "api-token");
     const actions = document.createElement("span");
     actions.className = "inline";
     actions.innerHTML = '<button type="button" id="copy-token">Copy token</button><button type="button" id="regenerate-token">Regenerate</button>';
@@ -283,7 +306,7 @@ function controlRow(entry) {
   const label = document.createElement("label");
   label.htmlFor = `setting-${entry.path}`;
   label.textContent = entry.label;
-  if (TIPS[entry.path]) label.dataset.tip = TIPS[entry.path];
+  attachHelp(label, entry.path);
   const control = document.createElement(entry.options ? "select" : "input");
   control.id = label.htmlFor;
   if (entry.options) {
@@ -378,13 +401,22 @@ function showTip(target) {
   tooltip.hidden = false;
   const rect = target.getBoundingClientRect();
   tooltip.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - tooltip.offsetWidth - 8))}px`;
-  tooltip.style.top = `${rect.bottom + 6}px`;
+  const below = rect.bottom + 6;
+  const above = rect.top - tooltip.offsetHeight - 6;
+  tooltip.style.top = `${below + tooltip.offsetHeight > window.innerHeight - 8 && above >= 8 ? above : below}px`;
 }
 document.addEventListener("mouseover", (event) => {
   const target = event.target.closest?.("[data-tip]");
   if (target) showTip(target);
 });
 document.addEventListener("mouseout", (event) => {
+  if (event.target.closest?.("[data-tip]")) tooltip.hidden = true;
+});
+document.addEventListener("focusin", (event) => {
+  const target = event.target.closest?.("[data-tip]");
+  if (target) showTip(target);
+});
+document.addEventListener("focusout", (event) => {
   if (event.target.closest?.("[data-tip]")) tooltip.hidden = true;
 });
 window.addEventListener("scroll", () => { tooltip.hidden = true; }, true);
