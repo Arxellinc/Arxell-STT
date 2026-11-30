@@ -15,7 +15,8 @@ export class PermissionSetup {
   get busy() { return this.running || Boolean(this.report?.busy); }
   render() {
     const missing = (this.report?.checks || []).filter(check => check.required && !check.ready);
-    this.panel.hidden = this.ready || (!this.report && !this.lastError && !this.busy);
+    const modelVisible = Boolean(this.model?.visible);
+    this.panel.hidden = !modelVisible && (this.ready || (!this.report && !this.lastError && !this.busy));
     this.panel.setAttribute("aria-busy", String(this.busy));
     const names = { microphone: "microphone", desktop: "desktop input", shortcut: "global shortcut", model: "transcription model" };
     const required = missing.map(check => names[check.id] || check.label).join(", ");
@@ -24,8 +25,10 @@ export class PermissionSetup {
     if (this.busy) text += " Checking access; complete any system permission dialog.";
     else if (this.lastError) text += ` Last attempt failed: ${this.lastError}`;
     const message = document.querySelector("#setup-message");
+    message.hidden = modelVisible && !this.busy && !this.lastError && !missing.some(check => check.id !== "model");
     message.textContent = text;
     message.title = text;
+    this.button.hidden = modelVisible && !this.busy && !this.lastError && !missing.some(check => check.id !== "model");
     this.button.disabled = !this.invoke || this.busy;
     this.button.textContent = this.busy ? "Waiting…" : "Retry setup";
     this.button.title = this.busy ? "Approve or cancel in the system permission dialog; there is no approval deadline." : "Recheck outstanding setup requirements";
@@ -66,8 +69,8 @@ export class PermissionSetup {
   }
   async initialize() {
     await this.refresh();
-    // One automatic setup attempt per launch. Never repeatedly prompt after a
-    // denial, timeout or revocation. These require an explicit Retry action.
+    // One automatic attempt for required checks only. Optional Wayland keyboard
+    // access is requested separately by the Grant access button.
     if (this.report?.checks.some(check => check.required && !check.ready && ["microphone", "desktop"].includes(check.id))) {
       setTimeout(() => this.run(), 0);
     }

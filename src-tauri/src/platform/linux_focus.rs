@@ -1,9 +1,10 @@
 //! Declare an assistive client interested in window activation. Chromium needs
 //! this registration before it reliably exposes foreground/focus state. Merely
 //! polling GetState does not activate the same toolkit accessibility behavior.
-//! No window titles, field contents or event bodies are inspected or retained.
+//! Only focus identity/state is retained, never window titles or field text.
 use futures_util::StreamExt;
 use std::sync::{
+    Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -15,6 +16,57 @@ use zbus::{
 };
 
 static STARTED: AtomicBool = AtomicBool::new(false);
+static FOCUSED: Mutex<Option<(String, zbus::zvariant::OwnedObjectPath)>> = Mutex::new(None);
+
+pub(super) fn current() -> Option<(String, zbus::zvariant::OwnedObjectPath)> {
+    FOCUSED.lock().ok().and_then(|value| value.clone())
+}
+
+fn observe(message: &zbus::Message) {
+    let Some((object, enabled)) = focus_event(message) else {
+        return;
+    };
+    if let Ok(mut focused) = FOCUSED.lock() {
+        update_focus(&mut focused, object, enabled);
+    }
+}
+
+fn focus_event(
+    message: &zbus::Message,
+) -> Option<((String, zbus::zvariant::OwnedObjectPath), bool)> {
+    let header = message.header();
+    let interface = header.interface().map(|v| v.as_str()).unwrap_or("");
+    let member = header.member().map(|v| v.as_str()).unwrap_or("");
+    if !matches!(
+        (interface, member),
+        ("org.a11y.atspi.Event.Object", "StateChanged") | ("org.a11y.atspi.Event.Focus", "Focus")
+    ) {
+        return None;
+    }
+    type Body = (
+        String,
+        i32,
+        i32,
+        zbus::zvariant::OwnedValue,
+        (String, zbus::zvariant::OwnedObjectPath),
+    );
+    let (detail, enabled, _, _, _) = message.body().deserialize::<Body>().ok()?;
+    let focus_event = interface == "org.a11y.atspi.Event.Focus";
+    if !focus_event && detail != "focused" {
+        return None;
+    }
+    let (sender, path) = (header.sender()?, header.path()?);
+    let object = (sender.as_str().to_owned(), path.to_owned().into());
+    Some((object, focus_event || enabled != 0))
+}
+
+fn update_focus<T: PartialEq>(current: &mut Option<T>, object: T, enabled: bool) {
+    if enabled {
+        *current = Some(object);
+    } else if current.as_ref() == Some(&object) {
+        *current = None;
+    }
+}
 
 pub fn start() -> Result<(), String> {
     if STARTED.swap(true, Ordering::AcqRel) {
@@ -28,6 +80,9 @@ pub fn start() -> Result<(), String> {
                 let _ = ready.send(Err(error));
             }
             STARTED.store(false, Ordering::Release);
+            if let Ok(mut focused) = FOCUSED.lock() {
+                *focused = None;
+            }
         });
     if let Err(error) = spawned {
         STARTED.store(false, Ordering::Release);
@@ -54,11 +109,7 @@ fn listen(ready: &mpsc::SyncSender<Result<(), String>>) -> Result<(), String> {
         .method_timeout(Duration::from_millis(500))
         .build()
         .map_err(|e| e.to_string())?;
-    let rule = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .interface("org.a11y.atspi.Event.Window")
-        .map_err(|e| e.to_string())?
-        .build();
+    let rule = MatchRule::builder().msg_type(Type::Signal).build();
     let mut stream = tauri::async_runtime::block_on(MessageStream::for_match_rule(
         rule,
         connection.inner(),
@@ -85,7 +136,45 @@ fn listen(ready: &mpsc::SyncSender<Result<(), String>>) -> Result<(), String> {
     }
     let _ = ready.send(Ok(()));
     while let Some(message) = tauri::async_runtime::block_on(stream.next()) {
-        message.map_err(|e| e.to_string())?;
+        observe(&message.map_err(|e| e.to_string())?);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn event_identity_comes_from_sender_and_path_not_untrusted_event_payload() {
+        use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+        let message =
+            zbus::Message::signal("/focused", "org.a11y.atspi.Event.Object", "StateChanged")
+                .unwrap()
+                .sender(":1.123")
+                .unwrap()
+                .build(&(
+                    "focused",
+                    1i32,
+                    0i32,
+                    OwnedValue::from(0i32),
+                    (
+                        "not-the-target",
+                        OwnedObjectPath::try_from("/application").unwrap(),
+                    ),
+                ))
+                .unwrap();
+        let ((sender, path), enabled) = super::focus_event(&message).unwrap();
+        assert_eq!(sender, ":1.123");
+        assert_eq!(path.as_str(), "/focused");
+        assert!(enabled);
+    }
+    #[test]
+    fn delayed_blur_does_not_erase_a_new_focused_object() {
+        let mut focus = None;
+        super::update_focus(&mut focus, "first", true);
+        super::update_focus(&mut focus, "second", true);
+        super::update_focus(&mut focus, "first", false);
+        assert_eq!(focus, Some("second"));
+        super::update_focus(&mut focus, "second", false);
+        assert_eq!(focus, None);
+    }
 }

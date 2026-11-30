@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "parakeet-unified-en-0.6b",
+  "pipeline": "transcribe-cpp/parakeet-buffered",
+  "audio": { "sample_rate_hz": 16000, "channels": 1 },
+  "languages": ["en"],
+  "capabilities": { "batch": true, "streaming": true },
+  "files": [
+    {
+      "role": "model",
+      "path": "model.gguf",
+      "bytes": 477274496,
+      "sha256": "a8bf3de2b393bd14ead5a858c3748d5e3b07a20fdeabdd3b498fba4f463fa929"
+    }
+  ]
+}

@@ -4,6 +4,8 @@ dist/
 src-tauri/target/
 target/
 src-tauri/gen/
+/preview-artifacts/
+/SOURCE-INFO.json
 *.deb
 *.rpm
 *.AppImage
@@ -27,6 +29,8 @@ references/**/*.tar.gz
 *.local
 .env
 .env.*
+# Per-machine credentials/connection profiles, if accidentally copied here.
+*.env
 *.log
 __pycache__/
 *.py[cod]

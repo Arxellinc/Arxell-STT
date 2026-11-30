@@ -4,7 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::cue::{CueConfig, normalize};
 use crate::engine::{BackendPreference, StreamPreset};
-use crate::submit::SubmitKey;
+/// Legacy serialized preference. Submission is deliberately not dispatched;
+/// retain the value until a versioned settings migration removes it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum SubmitKey {
+    Enter,
+    CtrlEnter,
+    CmdEnter,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +23,8 @@ pub struct Settings {
     pub microphone: String,
     #[serde(default)]
     pub shortcut: String,
+    #[serde(default)]
+    pub shortcut_mode: ShortcutMode,
     #[serde(default = "default_cancel_key")]
     pub cancel_key: String,
     /// Number of historical transcripts to retain; zero means unlimited.
@@ -23,6 +32,14 @@ pub struct Settings {
     pub history_limit: u32,
     #[serde(default = "default_history_visible")]
     pub history_visible: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutMode {
+    #[default]
+    Toggle,
+    Hold,
 }
 
 fn default_history_limit() -> u32 {
@@ -46,6 +63,7 @@ impl Default for Settings {
             advanced: AdvancedSettings::default(),
             microphone: String::new(),
             shortcut: String::new(),
+            shortcut_mode: ShortcutMode::Toggle,
             cancel_key: default_cancel_key(),
             history_limit: default_history_limit(),
             history_visible: default_history_visible(),
@@ -54,6 +72,17 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Reset preferences without turning a settings action into data deletion.
+    /// Retention changes must remain an explicit history-management operation.
+    pub fn restored_defaults(&self) -> Self {
+        Self {
+            model_path: self.model_path.clone(),
+            history_limit: self.history_limit,
+            history_visible: self.history_visible,
+            ..Self::default()
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 4 {
             return Err("unsupported settings version".into());
@@ -196,6 +225,8 @@ pub struct AdvancedSettings {
     pub idle_unload_seconds: u64,
     pub stream_preset: StreamPreset,
     pub vad_gating: bool,
+    /// Silence ending a normal utterance, independent of spoken-control timing.
+    pub utterance_end_ms: u64,
     pub cues_enabled: bool,
     pub diagnostics: bool,
     pub desktop_enabled: bool,
@@ -222,7 +253,8 @@ impl Default for AdvancedSettings {
             idle_unload_seconds: 0,
             stream_preset: StreamPreset::Efficient,
             vad_gating: true,
-            cues_enabled: true,
+            utterance_end_ms: 1_200,
+            cues_enabled: false,
             diagnostics: false,
             desktop_enabled: true,
             terminal_enabled: true,
@@ -234,6 +266,9 @@ impl Default for AdvancedSettings {
 impl AdvancedSettings {
     pub fn validate(&self) -> Result<(), String> {
         let cue = &self.cue;
+        if !(250..=5_000).contains(&self.utterance_end_ms) {
+            return Err("utterance silence must be 250–5000 ms".into());
+        }
         if self.allow_unknown_targets {
             return Err("Unverified target insertion is not supported by this build.".into());
         }
@@ -531,8 +566,54 @@ mod tests {
     }
 
     #[test]
+    fn restore_defaults_keeps_history_policy_and_model_location() {
+        for limit in [0, 3, 100] {
+            let settings = Settings {
+                model_path: "user-model.gguf".into(),
+                history_limit: limit,
+                history_visible: false,
+                shortcut: "F8".into(),
+                ..Default::default()
+            };
+            let reset = settings.restored_defaults();
+            assert_eq!(reset.history_limit, limit);
+            assert!(!reset.history_visible);
+            assert_eq!(reset.model_path, settings.model_path);
+            assert!(reset.shortcut.is_empty());
+        }
+    }
+
+    #[test]
     fn default_is_valid() {
         assert!(AdvancedSettings::default().validate().is_ok());
+    }
+
+    #[test]
+    fn minimal_hold_profile_is_valid() {
+        let settings: Settings = serde_json::from_str(r#"{"version":4,"model_path":"fixture.gguf","advanced":{"backend":"Auto","desktop_enabled":true,"terminal_enabled":true},"shortcut":"F8","shortcut_mode":"hold"}"#).unwrap();
+        settings.validate().unwrap();
+        assert_eq!(settings.shortcut_mode, ShortcutMode::Hold);
+    }
+
+    #[test]
+    fn normal_endpoint_defaults_are_independent_and_legacy_cue_choice_survives() {
+        let defaults = AdvancedSettings::default();
+        assert!(!defaults.cues_enabled);
+        assert_eq!(defaults.utterance_end_ms, 1_200);
+        let mut json = serde_json::to_value(Settings::default()).unwrap();
+        json["advanced"]
+            .as_object_mut()
+            .unwrap()
+            .remove("utterance_end_ms");
+        json["advanced"]["cues_enabled"] = serde_json::json!(true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.advanced.cues_enabled);
+        assert_eq!(restored.advanced.utterance_end_ms, 1_200);
+        for invalid in [0, 249, 5_001, u64::MAX] {
+            let mut settings = defaults.clone();
+            settings.utterance_end_ms = invalid;
+            assert!(settings.validate().is_err());
+        }
     }
 
     #[test]

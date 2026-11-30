@@ -26,10 +26,84 @@ pub struct Download {
 
 #[derive(Clone, Serialize)]
 pub struct DownloadEvent {
+    pub revision: u64,
     pub received: u64,
     pub total: u64,
     pub state: String,
     pub message: String,
+    pub selected: bool,
+    pub uses_default: bool,
+}
+
+impl Default for DownloadEvent {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            received: 0,
+            total: DEFAULT_MODEL_SIZE,
+            state: "idle".into(),
+            message: String::new(),
+            selected: false,
+            uses_default: false,
+        }
+    }
+}
+
+// Store before emitting. A WebView can subscribe and then fetch this snapshot
+// without depending on having seen startup's first (or final) download event.
+fn publish(app: &AppHandle, received: u64, phase: &str, message: String, selected: bool) {
+    let state = app.state::<crate::app::AppState>();
+    let uses_default = state
+        .settings
+        .lock()
+        .ok()
+        .is_some_and(|s| default_path(app).is_ok_and(|p| should_auto_fetch(&s.model_path, &p)));
+    let mut status = state
+        .download_status
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    status.uses_default = uses_default;
+    status.revision += 1;
+    status.received = received;
+    status.state = phase.into();
+    status.message = message;
+    status.selected = selected;
+    let _ = app.emit("model-download", status.clone());
+}
+
+pub fn status(app: &AppHandle) -> Result<DownloadEvent, String> {
+    let state = app.state::<crate::app::AppState>();
+    let mut snapshot = state
+        .download_status
+        .lock()
+        .map_err(|_| "Download status lock failed")?
+        .clone();
+    let settings = state.settings.lock().map_err(|_| "Settings lock failed")?;
+    snapshot.uses_default = should_auto_fetch(&settings.model_path, &default_path(app)?);
+    Ok(snapshot)
+}
+
+fn select_download(app: &AppHandle, path: &Path) -> Result<bool, String> {
+    let state = app.state::<crate::app::AppState>();
+    let mut settings = state.settings.lock().map_err(|_| "Settings lock failed")?;
+    select_download_settings(&mut settings, path, &crate::ui::settings_path(app)?)
+}
+
+fn select_download_settings(
+    settings: &mut crate::settings::Settings,
+    path: &Path,
+    settings_path: &Path,
+) -> Result<bool, String> {
+    // Recheck at completion: the user may have selected a custom path while
+    // the transfer was running. Downloading must not override that choice.
+    if !should_auto_fetch(&settings.model_path, path) {
+        return Ok(false);
+    }
+    let mut next = settings.clone();
+    next.model_path = path.to_string_lossy().into_owned();
+    next.save(settings_path)?;
+    *settings = next;
+    Ok(true)
 }
 
 pub fn default_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -46,16 +120,8 @@ pub fn verified(path: &Path) -> Result<(), String> {
 }
 
 pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
-    let progress = |received, state: &str, message: String| {
-        let _ = app.emit(
-            "model-download",
-            DownloadEvent {
-                received,
-                total: DEFAULT_MODEL_SIZE,
-                state: state.into(),
-                message,
-            },
-        );
+    let progress = |received, phase: &str, message: String| {
+        publish(&app, received, phase, message, false);
     };
     let transfer = async {
         let destination = default_path(&app)?;
@@ -140,6 +206,9 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
                 .map_err(|e| e.to_string())?;
             return Err(error);
         }
+        if cancel.load(Ordering::Acquire) {
+            return Err("Download cancelled. Verified partial data kept for resume.".into());
+        }
         std::fs::rename(&partial, &destination).map_err(|e| e.to_string())?;
         Ok::<_, String>(destination)
     };
@@ -150,11 +219,29 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
         }
     });
     match result {
-        Ok(path) => progress(
-            DEFAULT_MODEL_SIZE,
-            "complete",
-            path.to_string_lossy().into_owned(),
-        ),
+        Ok(path) => match select_download(&app, &path) {
+            Ok(selected) => {
+                // Loading and selection belong to the host, not a possibly
+                // absent/reloading frontend's download-complete listener.
+                publish(
+                    &app,
+                    DEFAULT_MODEL_SIZE,
+                    "complete",
+                    path.to_string_lossy().into_owned(),
+                    selected,
+                );
+                if selected {
+                    crate::live::preload(&app);
+                }
+            }
+            Err(error) => progress(
+                DEFAULT_MODEL_SIZE,
+                "error",
+                format!(
+                    "Model verified, but settings could not be saved: {error}. Retry to finish setup."
+                ),
+            ),
+        },
         Err(message) => progress(
             0,
             if cancel.load(Ordering::Relaxed) {
@@ -179,14 +266,40 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     if slot.as_ref().is_some_and(|d| !d.thread.is_finished()) {
         return Err("model download already running".into());
     }
+    publish(app, 0, "starting", String::new(), false);
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
     let handle = app.clone();
     let thread = std::thread::Builder::new()
         .name("model-download".into())
         .spawn(move || download(handle, worker_cancel))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            publish(app, 0, "error", e.to_string(), false);
+            e.to_string()
+        })?;
     *slot = Some(Download { cancel, thread });
+    Ok(())
+}
+
+pub fn cancel(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<crate::app::AppState>();
+    let slot = state.download.lock().map_err(|_| "Download lock failed")?;
+    if let Some(download) = slot.as_ref().filter(|d| !d.thread.is_finished()) {
+        let mut status = state
+            .download_status
+            .lock()
+            .map_err(|_| "Download status lock failed")?;
+        if !["starting", "downloading", "verifying"].contains(&status.state.as_str()) {
+            return Ok(());
+        }
+        // Serialize with completion: a late cancel must not leave a completed
+        // transfer permanently labelled "cancelling".
+        download.cancel.store(true, Ordering::Release);
+        status.revision += 1;
+        status.state = "cancelling".into();
+        status.message = "Cancelling download…".into();
+        let _ = app.emit("model-download", status.clone());
+    }
     Ok(())
 }
 
@@ -229,8 +342,77 @@ pub fn auto_fetch(app: &AppHandle) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_auto_fetch;
+    use super::{select_download_settings, should_auto_fetch};
     use std::path::Path;
+
+    fn test_directory() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "arxell-model-selection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn completion_persists_default_selection_without_a_frontend() {
+        let directory = test_directory();
+        let model = directory.join("model.gguf");
+        let config = directory.join("settings.json");
+        let mut settings = crate::settings::Settings {
+            model_path: String::new(),
+            ..Default::default()
+        };
+        assert!(select_download_settings(&mut settings, &model, &config).unwrap());
+        assert_eq!(
+            crate::settings::Settings::load(&config).unwrap().model_path,
+            model.to_string_lossy()
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn completion_does_not_replace_a_custom_selection_made_during_download() {
+        let directory = test_directory();
+        let config = directory.join("settings.json");
+        let mut settings = crate::settings::Settings {
+            model_path: "custom.gguf".into(),
+            ..Default::default()
+        };
+        assert!(
+            !select_download_settings(&mut settings, &directory.join("model.gguf"), &config)
+                .unwrap()
+        );
+        assert_eq!(settings.model_path, "custom.gguf");
+        assert!(!config.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_completion_save_keeps_effective_selection_unchanged() {
+        let directory = test_directory();
+        let blocked = directory.join("not-a-directory");
+        std::fs::write(&blocked, b"unchanged").unwrap();
+        let mut settings = crate::settings::Settings {
+            model_path: String::new(),
+            ..Default::default()
+        };
+        assert!(
+            select_download_settings(
+                &mut settings,
+                &directory.join("model.gguf"),
+                &blocked.join("settings.json")
+            )
+            .is_err()
+        );
+        assert!(settings.model_path.is_empty());
+        assert_eq!(std::fs::read(&blocked).unwrap(), b"unchanged");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn auto_fetch_targets_only_the_default_location() {

@@ -1,18 +1,17 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-use crate::app::{APP_NAME, AppState, SessionHandle, VERSION};
+use crate::app::{APP_NAME, AppState, VERSION};
 use crate::engine;
-use crate::live;
 
 #[derive(Serialize)]
 pub struct AppInfo {
     pub name: &'static str,
     pub version: &'static str,
     pub build_id: &'static str,
+    pub instance_id: &'static str,
     pub status: &'static str,
     pub warning: Option<String>,
     pub desktop_available: bool,
@@ -24,6 +23,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         name: APP_NAME,
         version: VERSION,
         build_id: crate::app::BUILD_ID,
+        instance_id: crate::app::instance_id(),
         status: if state
             .settings
             .lock()
@@ -85,38 +85,33 @@ impl Drop for SetupGuard {
     }
 }
 
+fn begin_permission_check(app: &AppHandle) -> Result<SetupGuard, String> {
+    let state = app.state::<AppState>();
+    let session = state.session.lock().map_err(|_| "Session lock failed")?;
+    if state.shortcut_capture.load(Ordering::Acquire) {
+        return Err("Finish recording the shortcut before permission setup.".into());
+    }
+    if session
+        .as_ref()
+        .is_some_and(|session| session.running.load(Ordering::Acquire))
+    {
+        return Err("Stop dictation before checking permissions.".into());
+    }
+    state
+        .setup_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| "A permission check is already running. Complete the system dialog before retrying.")?;
+    Ok(SetupGuard(app.clone()))
+}
+
 #[tauri::command]
 pub async fn setup_permissions(
     app: AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<crate::setup::Snapshot, String> {
     crate::app::trace(format_args!("setup command received"));
-    {
-        let state = app.state::<AppState>();
-        let session = state.session.lock().map_err(|_| "Session lock failed")?;
-        if state.shortcut_capture.load(Ordering::Acquire) {
-            return Err("Finish recording the shortcut before permission setup.".into());
-        }
-        if session
-            .as_ref()
-            .is_some_and(|session| session.running.load(Ordering::Acquire))
-        {
-            return Err("Stop dictation before checking permissions.".into());
-        }
-        state.setup_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map_err(|_| "A permission check is already running. Complete the system dialog before retrying.")?;
-    }
-    let guard = SetupGuard(app.clone());
+    let guard = begin_permission_check(&app)?;
     crate::app::trace(format_args!("setup started"));
-    {
-        let state = app.state::<AppState>();
-        let mut checks = state
-            .setup_checks
-            .lock()
-            .map_err(|_| "Setup state lock failed")?;
-        checks.microphone_error = None;
-        checks.desktop_error = None;
-    }
     let settings = app
         .state::<AppState>()
         .settings
@@ -131,33 +126,29 @@ pub async fn setup_permissions(
     .await
     .map_err(|e| e.to_string())??;
     crate::app::trace(format_args!("setup microphone=verified"));
-    if settings.advanced.desktop_enabled {
-        let result = prepare_system_input(&app, window).await;
-        crate::app::trace(format_args!("setup desktop_success={}", result.is_ok()));
-        let state = app.state::<AppState>();
-        let mut checks = state
-            .setup_checks
-            .lock()
-            .map_err(|_| "Setup state lock failed")?;
-        checks.desktop_verified = result.is_ok() && crate::platform::status().keyboard_ready;
-        checks.desktop_error = result.as_ref().err().cloned();
-        result?;
-    }
-    if !settings.shortcut.is_empty()
-        && !app
-            .state::<AppState>()
-            .shortcut_ready
-            .load(Ordering::Acquire)
-    {
-        crate::shortcuts::reauthorize(&app, &settings.shortcut)?;
-    }
+    // Optional desktop/shortcut grants are deliberate Settings actions. Their
+    // denial must not turn a successful microphone check into a core failure.
+    let _ = window;
     drop(guard);
     crate::app::trace(format_args!("setup finished"));
     let state = app.state::<AppState>();
     Ok(crate::setup::snapshot(&state, &settings))
 }
 
-async fn prepare_system_input(app: &AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+async fn verify_desktop(app: &AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    let result = prepare_system_input(window).await;
+    crate::app::trace(format_args!("setup desktop_success={}", result.is_ok()));
+    let state = app.state::<AppState>();
+    let mut checks = state
+        .setup_checks
+        .lock()
+        .map_err(|_| "Setup state lock failed")?;
+    checks.desktop_verified = result.is_ok() && crate::platform::status().keyboard_ready;
+    checks.desktop_error = result.as_ref().err().cloned();
+    result
+}
+
+async fn prepare_system_input(window: tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let parent = if crate::platform::status().permission_required {
         Some(crate::platform::portal_parent::Parent::export(window).await?)
@@ -165,9 +156,7 @@ async fn prepare_system_input(app: &AppHandle, window: tauri::WebviewWindow) -> 
         None
     };
     #[cfg(not(target_os = "linux"))]
-    let _ = (app, window);
-    #[cfg(target_os = "linux")]
-    let _ = app;
+    let _ = window;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "linux")]
         let id = parent.as_ref().map(|p| p.id.as_str()).unwrap_or("");
@@ -184,7 +173,20 @@ pub async fn prepare_desktop(
     app: AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<crate::platform::DesktopStatus, String> {
-    setup_permissions(app, window).await?;
+    let _guard = begin_permission_check(&app)?;
+    let enabled = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map_err(|_| "Settings lock failed")?
+        .advanced
+        .desktop_enabled;
+    if !enabled {
+        return Err(
+            "Enable streaming into other applications before granting keyboard access.".into(),
+        );
+    }
+    verify_desktop(&app, window).await?;
     Ok(crate::platform::status())
 }
 
@@ -203,101 +205,27 @@ pub(crate) fn start_dictation_from(
     state: State<'_, AppState>,
     wait_for_focus: bool,
 ) -> Result<u64, String> {
-    let mut guard = state
-        .session
-        .lock()
-        .map_err(|_| "session lock poisoned".to_string())?;
+    start_with_options(
+        app,
+        state,
+        crate::live::SessionOptions {
+            wait_for_focus,
+            hold_to_speak: false,
+        },
+    )
+}
 
-    if state.shortcut_capture.load(Ordering::Acquire) {
-        return Err("Finish recording the shortcut before starting dictation.".into());
-    }
-    if let Some(handle) = guard.as_ref()
-        && handle.running.load(Ordering::Acquire)
-    {
-        return Err("dictation is already running".into());
-    }
-    if let Some(handle) = guard.take() {
-        let _ = handle.thread.join();
-    }
-
-    {
-        let settings = state.settings.lock().map_err(|_| "Settings lock failed")?;
-        crate::setup::ensure_ready(&state, &settings)?;
-    }
-    let model_ready = *state
-        .model_status
-        .lock()
-        .map_err(|_| "Model status lock failed")?
-        == crate::app::ModelStatus::Ready;
-    if !model_ready {
-        crate::live::preload(&app);
-        return Err("The model is not ready yet. Loading has been requested; wait for the green Ready indicator before dictating.".into());
-    }
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let abort = transcribe_cpp::CancelToken::new();
-    let running = Arc::new(AtomicBool::new(true));
-    let settings = state
-        .settings
-        .lock()
-        .map_err(|_| "settings lock poisoned")?
-        .clone();
-    settings.validate()?;
-    {
-        let api = state.api.lock().map_err(|_| "API lock poisoned")?;
-        state.interactive_wanted.store(true, Ordering::Release);
-        if let Some(api) = api.as_ref() {
-            api.preempt();
-        }
-    }
-    let id = state.next_session.fetch_add(1, Ordering::AcqRel) + 1;
-    let cancel_registered = crate::shortcuts::register_cancel(&app, &settings.cancel_key);
-    let thread_stop = stop.clone();
-    let thread_cancel = cancel.clone();
-    let thread_app = app.clone();
-    let (thread_abort, thread_running) = (abort.clone(), running.clone());
-    let thread = std::thread::Builder::new()
-        .name("dictation".into())
-        .stack_size(engine::ENGINE_THREAD_STACK_BYTES)
-        .spawn(move || {
-            live::run(
-                thread_app,
-                thread_stop,
-                thread_cancel,
-                thread_abort,
-                thread_running,
-                settings,
-                cancel_registered,
-                wait_for_focus,
-            )
-        })
-        .map_err(|e| {
-            state.interactive_wanted.store(false, Ordering::Release);
-            if cancel_registered && let Ok(settings) = state.settings.lock() {
-                crate::shortcuts::unregister_cancel(&app, &settings.cancel_key);
-            }
-            e.to_string()
-        })?;
-    *guard = Some(SessionHandle {
-        stop,
-        cancel,
-        abort,
-        running,
-        thread,
-    });
-    Ok(id)
+pub(crate) fn start_with_options(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    options: crate::live::SessionOptions,
+) -> Result<u64, String> {
+    crate::session::start(app, &state, options)
 }
 
 #[tauri::command]
 pub fn cancel_dictation(state: State<'_, AppState>) -> Result<(), String> {
-    let guard = state.session.lock().map_err(|_| "session lock poisoned")?;
-    if let Some(handle) = guard.as_ref() {
-        handle.cancel.store(true, Ordering::Relaxed);
-        handle.stop.store(true, Ordering::Relaxed);
-        handle.abort.cancel();
-    }
-    Ok(())
+    crate::session::cancel(&state)
 }
 
 pub fn settings_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
@@ -451,8 +379,93 @@ pub fn save_transcript(app: AppHandle, text: String, filename: String) -> Result
         .map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let path = directory.join(filename);
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    create_export(&path, &text)?;
     Ok(path.display().to_string())
+}
+
+fn with_transcripts<T>(
+    state: &State<'_, AppState>,
+    work: impl FnOnce(&crate::store::Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let store = state
+        .transcripts
+        .lock()
+        .map_err(|_| "Transcript storage lock failed.".to_string())?;
+    work(
+        store.as_ref().ok_or_else(|| {
+            "Transcript storage is unavailable. Restart Arxell Speak.".to_string()
+        })?,
+    )
+}
+
+/// Reads the current draft plus the newest `count` history entries.
+#[tauri::command]
+pub fn transcript_load(
+    state: State<'_, AppState>,
+    count: u32,
+) -> Result<crate::store::Page, String> {
+    with_transcripts(&state, |store| store.load(count as usize))
+}
+
+/// Durable checkpoint for the live draft. Returns only after the record is
+/// flushed, so the WebView can keep a failed checkpoint at the head of its
+/// recovery queue.
+#[tauri::command]
+pub fn transcript_save_draft(
+    state: State<'_, AppState>,
+    entry: crate::store::DraftEntry,
+) -> Result<(), String> {
+    with_transcripts(&state, |store| store.save_draft(entry))
+}
+
+/// Archives the previous transcript and installs the next draft in one record.
+#[tauri::command]
+pub fn transcript_replace_draft(
+    state: State<'_, AppState>,
+    previous: Option<crate::store::DraftEntry>,
+    next: crate::store::DraftEntry,
+    limit: u32,
+) -> Result<(), String> {
+    with_transcripts(&state, |store| store.replace_draft(previous, next, limit))
+}
+
+#[tauri::command]
+pub fn transcript_trim_history(state: State<'_, AppState>, limit: u32) -> Result<(), String> {
+    with_transcripts(&state, |store| store.trim_history(limit))
+}
+
+#[tauri::command]
+pub fn transcript_clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    with_transcripts(&state, |store| store.clear_history())
+}
+
+/// One-time import of the previous WebView IndexedDB store. Refuses to merge
+/// into a host store that already contains a draft or history.
+#[tauri::command]
+pub fn transcript_import(
+    state: State<'_, AppState>,
+    draft: Option<crate::store::DraftEntry>,
+    history: Vec<crate::store::HistoryEntry>,
+) -> Result<(), String> {
+    with_transcripts(&state, |store| store.import(draft, history))
+}
+
+fn create_export(path: &std::path::Path, text: &str) -> Result<(), String> {
+    // Never silently replace an earlier export, even on same-second filenames.
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("Could not create export (existing files are kept): {e}"))?;
+    file.write_all(text.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("Export could not be completed; partial file may remain: {e}"))
 }
 
 #[derive(serde::Serialize)]
@@ -523,16 +536,13 @@ pub fn download_model(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn cancel_download(state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(download) = state
-        .download
-        .lock()
-        .map_err(|_| "download lock poisoned")?
-        .as_ref()
-    {
-        download.cancel.store(true, Ordering::Relaxed);
-    }
-    Ok(())
+pub fn model_download_status(app: AppHandle) -> Result<crate::model_store::DownloadEvent, String> {
+    crate::model_store::status(&app)
+}
+
+#[tauri::command]
+pub fn cancel_download(app: AppHandle) -> Result<(), String> {
+    crate::model_store::cancel(&app)
 }
 
 #[tauri::command]
@@ -564,10 +574,7 @@ pub fn reset_settings(
         .lock()
         .map_err(|_| "settings lock poisoned")?
         .clone();
-    let mut settings = crate::settings::Settings {
-        model_path: old.model_path,
-        ..Default::default()
-    };
+    let mut settings = old.restored_defaults();
     settings.advanced.api_token = new_api_token()?;
     save_settings(app, state, settings.clone())?;
     Ok(settings)
@@ -575,15 +582,18 @@ pub fn reset_settings(
 
 #[tauri::command]
 pub fn stop_dictation(state: State<'_, AppState>) -> Result<(), String> {
-    let guard = state
-        .session
-        .lock()
-        .map_err(|_| "session lock poisoned".to_string())?;
-    match guard.as_ref() {
-        Some(handle) => {
-            handle.stop.store(true, Ordering::Relaxed);
-            Ok(())
-        }
-        None => Err("dictation is not running".into()),
+    crate::session::stop(&state)
+}
+
+#[cfg(test)]
+mod export_tests {
+    #[test]
+    fn a_repeated_export_never_overwrites_an_existing_file() {
+        let path =
+            std::env::temp_dir().join(format!("arxell-export-{}.txt", getrandom::u64().unwrap()));
+        super::create_export(&path, "original héllo").unwrap();
+        assert!(super::create_export(&path, "replacement").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original héllo");
+        std::fs::remove_file(path).unwrap();
     }
 }

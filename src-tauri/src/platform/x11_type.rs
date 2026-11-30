@@ -8,11 +8,11 @@
 //! in another application. This replaces the former AT-SPI
 //! DeviceEventController path, which required no consent of any kind and
 //! demonstrably delivered nothing in native testing.
+use std::sync::Mutex;
 use std::sync::{
     LockResult, MutexGuard, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::{ffi::c_void, sync::Mutex};
 use x11_dl::xlib::{self, Xlib};
 use x11_dl::xtest::Xf86vmode as Xtest;
 
@@ -156,47 +156,146 @@ pub fn plan_typing(keysym: xlib::XID, keymap: &[(u8, xlib::XID, xlib::XID)]) -> 
     Plan::Remap { keysym }
 }
 
-fn read_keymap(session: &Session) -> Result<Vec<(u8, xlib::XID, xlib::XID)>, String> {
-    let mut min = 0;
-    let mut max = 0;
-    // SAFETY: outputs point at initialized locals; the display is owned.
-    unsafe { (session.xlib.XDisplayKeycodes)(session.display, &mut min, &mut max) };
-    if !(8..=255).contains(&min) || !(min..=255).contains(&max) {
-        return Err("The keyboard map is unavailable.".into());
-    }
-    let count = max - min + 1;
-    let mut per_code = 0;
-    // SAFETY: the returned keysym list is owned by us and freed below; the
-    // display is owned and the arguments are initialized locals.
-    let symbols = unsafe {
-        (session.xlib.XGetKeyboardMapping)(
+struct KeyboardMap<'a> {
+    session: &'a Session,
+    raw: xlib::XkbDescPtr,
+}
+
+// x11-dl 2.21 declares locked_group after latched_group, unlike XKBstr.h.
+// That shifts every modifier field. Match the native ABI explicitly instead
+// of interpreting CapsLock as a latched shortcut modifier.
+#[repr(C)]
+#[derive(Default)]
+struct KeyboardState {
+    group: u8,
+    locked_group: u8,
+    base_group: u16,
+    latched_group: u16,
+    mods: u8,
+    base_mods: u8,
+    latched_mods: u8,
+    locked_mods: u8,
+    compat_state: u8,
+    grab_mods: u8,
+    compat_grab_mods: u8,
+    lookup_mods: u8,
+    compat_lookup_mods: u8,
+    ptr_buttons: u16,
+}
+
+fn keyboard_state(session: &Session) -> Result<KeyboardState, String> {
+    let mut state = KeyboardState::default();
+    // SAFETY: the C function takes the XKBstr.h layout above; the cast corrects
+    // the Rust binding's inaccurate declaration, not the native allocation.
+    if unsafe {
+        (session.xlib.XkbGetState)(
             session.display,
-            min as xlib::KeyCode,
-            count,
-            &mut per_code,
+            0x100,
+            (&mut state as *mut KeyboardState).cast(),
         )
-    };
-    if symbols.is_null() || per_code < 2 {
-        if !symbols.is_null() {
-            // SAFETY: freeing the list returned above on this same connection.
-            unsafe { (session.xlib.XFree)(symbols.cast()) };
+    } != 0
+    {
+        return Err("X11 keyboard state unavailable; nothing typed.".into());
+    }
+    Ok(state)
+}
+impl Drop for KeyboardMap<'_> {
+    fn drop(&mut self) {
+        // SAFETY: XkbGetMap returned this owned keyboard description.
+        unsafe {
+            (self.session.xlib.XkbFreeKeyboard)(self.raw, 0, 1);
         }
-        return Err("The keyboard map is unreadable.".into());
     }
-    let mut rows = Vec::with_capacity(count as usize);
-    for index in 0..count {
-        // SAFETY: index is within the returned array of count*per_code items.
-        let (base, shifted) = unsafe {
-            (
-                *symbols.add((index * per_code) as usize),
-                *symbols.add((index * per_code + 1) as usize),
-            )
+}
+impl KeyboardMap<'_> {
+    fn symbol(&self, code: u8, state: u32) -> xlib::XID {
+        let mut consumed = 0;
+        let mut symbol = 0;
+        // SAFETY: the keyboard description is owned and valid; outputs local.
+        unsafe {
+            (self.session.xlib.XkbTranslateKeyCode)(
+                self.raw,
+                code,
+                state,
+                &mut consumed,
+                &mut symbol,
+            );
+        }
+        symbol
+    }
+    fn harmless_locks(&self) -> Result<u8, String> {
+        // Discover actual modifier bindings rather than assuming NumLock=Mod2.
+        let modifiers = unsafe { (self.session.xlib.XGetModifierMapping)(self.session.display) };
+        if modifiers.is_null() {
+            return Err("X11 modifier map unavailable.".into());
+        }
+        let mut mask = 0;
+        let valid = unsafe {
+            let count = (*modifiers).max_keypermod;
+            if (0..=256).contains(&count) && (count == 0 || !(*modifiers).modifiermap.is_null()) {
+                for modifier in 0..8 {
+                    for offset in 0..count {
+                        let code = *(*modifiers)
+                            .modifiermap
+                            .add((modifier * count + offset) as usize);
+                        if code != 0 && matches!(self.symbol(code, 0), 0xff7f | 0xffe5 | 0xffe6) {
+                            mask |= 1 << modifier; // NumLock, CapsLock, ShiftLock
+                        }
+                    }
+                }
+                true
+            } else {
+                false
+            }
         };
-        rows.push(((min + index) as u8, base, shifted));
+        // SAFETY: free the modifier map on every path, including invalid size.
+        unsafe {
+            (self.session.xlib.XFreeModifiermap)(modifiers);
+        }
+        if valid {
+            Ok(mask)
+        } else {
+            Err("X11 modifier map invalid.".into())
+        }
     }
-    // SAFETY: freeing the list returned above on this same connection.
-    unsafe { (session.xlib.XFree)(symbols.cast()) };
-    Ok(rows)
+}
+
+fn read_keymap(session: &Session) -> Result<Vec<(u8, xlib::XID, xlib::XID)>, String> {
+    const CORE_KEYBOARD: u32 = 0x100;
+    let state = keyboard_state(session)?;
+    // Fetch fresh client map data (types/symbols/modifiers) instead of using
+    // Xlib's potentially stale cache after a temporary mapping or layout change.
+    let raw = unsafe { (session.xlib.XkbGetMap)(session.display, 0x07, CORE_KEYBOARD) };
+    if raw.is_null() {
+        return Err("X11 XKB keyboard map unavailable.".into());
+    }
+    let map = KeyboardMap { session, raw };
+    let harmless_locks = map.harmless_locks()?;
+    if state.base_mods != 0 || state.latched_mods != 0 || state.locked_mods & !harmless_locks != 0 {
+        crate::app::trace(format_args!(
+            "x11 modifiers blocked base={} latched={} locked={} harmless={}",
+            state.base_mods, state.latched_mods, state.locked_mods, harmless_locks
+        ));
+        return Err("Keyboard modifiers are held or latched; X11 typing stopped.".into());
+    }
+    let (min, max) = unsafe { ((*raw).min_key_code, (*raw).max_key_code) };
+    if min < 8 || max < min {
+        return Err("X11 keycode range invalid.".into());
+    }
+    // XkbBuildCoreState combines effective modifiers and the active group.
+    // Translation accounts for Caps/NumLock and non-primary layout groups.
+    // Use effective event modifiers. XKB lookup_mods may deliberately omit
+    // locks under server controls; synthetic events still obey CapsLock.
+    let mask = u32::from(state.mods) | (u32::from(state.group) << 13);
+    Ok((min..=max)
+        .map(|code| {
+            (
+                code,
+                map.symbol(code, mask),
+                map.symbol(code, mask | xlib::ShiftMask),
+            )
+        })
+        .collect())
 }
 
 fn sync(session: &Session) {
@@ -323,6 +422,54 @@ pub fn verify_focus(pid: u32) -> Result<(), String> {
 }
 
 pub fn type_character(c: char) -> Result<(), String> {
+    type_character_with(c, None::<fn() -> Result<(), String>>)
+}
+
+/// Reject a known unsupported terminal batch before typing its ASCII prefix.
+/// Every character is still re-planned against fresh state at send time.
+pub fn preflight_text(text: &str, can_acknowledge: bool) -> Result<(), String> {
+    keyboard_allowed()?;
+    with_session(|session| {
+        let map = read_keymap(session)?;
+        validate_batch(text, |character| {
+            can_acknowledge || matches!(plan_typing(keysym_for(character), &map), Plan::Key { .. })
+        })?;
+        if can_acknowledge
+            && text
+                .chars()
+                .any(|c| matches!(plan_typing(keysym_for(c), &map), Plan::Remap { .. }))
+        {
+            let min = map.first().ok_or("X11 keymap empty")?.0;
+            let max = map.last().ok_or("X11 keymap empty")?.0;
+            spare_keycode(session, min.into(), max.into())?;
+        }
+        Ok(())
+    })
+}
+
+fn validate_batch(text: &str, mut supported: impl FnMut(char) -> bool) -> Result<(), String> {
+    if text.chars().count() > 64 {
+        return Err("Keyboard batch exceeds 64 characters.".into());
+    }
+    if text.chars().any(|c| c.is_control() || !supported(c)) {
+        return Err("X11 batch contains a character that requires destination acknowledgement; no keys from this batch were sent.".into());
+    }
+    Ok(())
+}
+
+/// Keep a temporary Unicode mapping alive until the bound field confirms the
+/// character. XSync only confirms server processing, not client consumption.
+pub fn type_character_confirmed(
+    c: char,
+    acknowledge: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    type_character_with(c, Some(acknowledge))
+}
+
+fn type_character_with(
+    c: char,
+    acknowledge: Option<impl FnOnce() -> Result<(), String>>,
+) -> Result<(), String> {
     // Reject control characters without probing or connecting to a display.
     if c.is_control() {
         return Err("Control character refused.".into());
@@ -332,40 +479,147 @@ pub fn type_character(c: char) -> Result<(), String> {
     with_session(|session| {
         let plan = plan_typing(keysym, &read_keymap(session)?);
         match plan {
-            Plan::Key {
-                keycode,
-                shift: false,
-            } => {
-                press(session, keycode, true)?;
-                press(session, keycode, false)
-            }
-            Plan::Key {
-                keycode,
-                shift: true,
-            } => {
-                // SAFETY: XKeysymToKeycode only reads the owned connection.
-                let shift_key =
-                    unsafe { (session.xlib.XKeysymToKeycode)(session.display, XK_SHIFT_L) };
-                if shift_key == 0 {
-                    return type_by_remap(session, keysym);
-                }
-                press(session, shift_key, true)?;
-                let typed = (|| {
-                    press(session, keycode, true)?;
-                    press(session, keycode, false)
-                })();
-                press(session, shift_key, false)?;
-                typed
-            }
-            Plan::Remap { keysym } => type_by_remap(session, keysym),
+            Plan::Key { keycode, shift } => type_key(session, keycode, shift),
+            Plan::Remap { keysym } => type_by_remap(session, keysym, acknowledge.ok_or("X11 cannot safely remap Unicode without destination acknowledgement; transcript retained.")?),
         }
     })
 }
 
-/// Bind the keysym to the highest keycode for the press, then restore the
-/// original mapping: the standard xdotool-style technique for characters not
-/// present on the physical keyboard.
-fn type_by_remap(session: &Session, keysym: xlib::XID) -> Result<(), String> {
+fn type_key(session: &Session, code: u8, shift: bool) -> Result<(), String> {
+    let tap = || {
+        let down = press(session, code, true);
+        let up = press(session, code, false);
+        down.and(up)
+    };
+    if !shift {
+        return tap();
+    }
+    // SAFETY: only reads the owned connection's modifier keycode.
+    let shift = unsafe { (session.xlib.XKeysymToKeycode)(session.display, XK_SHIFT_L) };
+    if shift == 0 {
+        return Err("X11 keyboard has no usable Shift key.".into());
+    }
+    let down = press(session, shift, true);
+    let typed = down.and_then(|()| tap());
+    let up = press(session, shift, false);
+    typed.and(up)
+}
+
+/// Use only an unmapped, currently unpressed keycode. Never overwrite a real
+/// shortcut key just because it happens to be the highest keycode.
+fn spare_keycode(session: &Session, min: i32, max: i32) -> Result<u8, String> {
+    let mut per_code = 0;
+    // SAFETY: range is validated by the caller; returned allocation is freed.
+    let symbols = unsafe {
+        (session.xlib.XGetKeyboardMapping)(session.display, min as u8, max - min + 1, &mut per_code)
+    };
+    if symbols.is_null() {
+        return Err("The keyboard map is unreadable.".into());
+    }
+    let result = if (1..=256).contains(&per_code) {
+        let mut pressed = [0; 32];
+        // SAFETY: XQueryKeymap writes exactly 32 bytes; key rows are within the
+        // count*per_code allocation returned by XGetKeyboardMapping.
+        unsafe {
+            (session.xlib.XQueryKeymap)(session.display, pressed.as_mut_ptr());
+            (min..=max)
+                .rev()
+                .find(|code| {
+                    let row = std::slice::from_raw_parts(
+                        symbols.add(((code - min) * per_code) as usize),
+                        per_code as usize,
+                    );
+                    row.iter().all(|symbol| *symbol == 0)
+                        && (pressed[*code as usize / 8] as u8) & (1 << (*code % 8)) == 0
+                })
+                .map(|code| code as u8)
+        }
+    } else {
+        None
+    };
+    // SAFETY: sole owner of the returned mapping allocation.
+    unsafe {
+        (session.xlib.XFree)(symbols.cast());
+    }
+    result.ok_or_else(|| {
+        "No unused X11 keycode is available for Unicode; transcript retained.".into()
+    })
+}
+
+struct TemporaryMapping<'a> {
+    session: &'a Session,
+    code: u8,
+    original: Vec<xlib::XID>,
+    installed: Vec<xlib::XID>,
+    active: bool,
+}
+
+fn mapping_row(session: &Session, code: u8) -> Result<Vec<xlib::XID>, String> {
+    let mut count = 0;
+    // SAFETY: one server-valid keycode; copy the owned allocation, then free it.
+    let symbols =
+        unsafe { (session.xlib.XGetKeyboardMapping)(session.display, code, 1, &mut count) };
+    if symbols.is_null() {
+        return Err("The keyboard mapping could not be read.".into());
+    }
+    let result = if (1..=256).contains(&count) {
+        Ok(unsafe { std::slice::from_raw_parts(symbols, count as usize) }.to_vec())
+    } else {
+        Err("The keyboard mapping size is invalid.".into())
+    };
+    unsafe {
+        (session.xlib.XFree)(symbols.cast());
+    }
+    result
+}
+
+fn same_mapping(left: &[xlib::XID], right: &[xlib::XID]) -> bool {
+    let trimmed = |values: &[xlib::XID]| {
+        values
+            .iter()
+            .rposition(|symbol| *symbol != 0)
+            .map_or(0, |last| last + 1)
+    };
+    left[..trimmed(left)] == right[..trimmed(right)]
+}
+
+impl TemporaryMapping<'_> {
+    fn restore(&mut self) -> Result<(), String> {
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        if !same_mapping(&mapping_row(self.session, self.code)?, &self.installed) {
+            return Err(
+                "X11 mapping changed during delivery; a newer mapping was not overwritten.".into(),
+            );
+        }
+        // SAFETY: original is an owned row; the X server copies it during call.
+        unsafe {
+            (self.session.xlib.XChangeKeyboardMapping)(
+                self.session.display,
+                self.code as i32,
+                self.original.len() as i32,
+                self.original.as_mut_ptr(),
+                1,
+            );
+        }
+        sync(self.session);
+        Ok(())
+    }
+}
+
+impl Drop for TemporaryMapping<'_> {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+fn type_by_remap(
+    session: &Session,
+    keysym: xlib::XID,
+    acknowledge: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let mut min = 0;
     let mut max = 0;
     // SAFETY: outputs are initialized locals on the owned connection.
@@ -373,17 +627,10 @@ fn type_by_remap(session: &Session, keysym: xlib::XID) -> Result<(), String> {
     if !(8..=255).contains(&min) || !(min..=255).contains(&max) {
         return Err("The keyboard map is unavailable.".into());
     }
-    let spare = max as u8;
-    let mut per_code = 0;
-    // SAFETY: the returned list is owned and restored below; no stale Xlib
-    // cache is relied on because the spare keycode is pressed directly.
-    let saved =
-        unsafe { (session.xlib.XGetKeyboardMapping)(session.display, spare, 1, &mut per_code) };
-    if saved.is_null() {
-        return Err("The keyboard map is unreadable.".into());
-    }
+    let spare = spare_keycode(session, min, max)?;
+    let original = mapping_row(session, spare)?;
     let mut bind = [keysym];
-    // SAFETY: bind/saved are owned arrays valid for the call; the server makes
+    // SAFETY: bind is an owned array valid for the call; the server makes
     // its own copies of the mapping data.
     unsafe {
         (session.xlib.XChangeKeyboardMapping)(
@@ -395,25 +642,135 @@ fn type_by_remap(session: &Session, keysym: xlib::XID) -> Result<(), String> {
         )
     };
     sync(session);
-    let typed = press(session, spare, true).and_then(|()| press(session, spare, false));
-    unsafe {
-        (session.xlib.XChangeKeyboardMapping)(
-            session.display,
-            spare as i32,
-            per_code.max(1),
-            saved,
-            1,
-        )
+    let mut mapping = TemporaryMapping {
+        session,
+        code: spare,
+        original,
+        installed: vec![keysym],
+        active: true,
     };
-    sync(session);
-    // SAFETY: freeing the saved mapping list after the restore above.
-    unsafe { (session.xlib.XFree)(saved.cast::<c_void>().cast()) };
-    typed
+    mapping.installed = mapping_row(session, spare)?;
+    // A remapped letter is still affected by CapsLock. Translate the newly
+    // installed key using fresh XKB state before choosing whether to hold Shift.
+    let typed = (|| {
+        let rows = read_keymap(session)?;
+        let row = rows
+            .into_iter()
+            .find(|(code, _, _)| *code == spare)
+            .ok_or("Temporary X11 key disappeared")?;
+        match plan_typing(keysym, &[row]) {
+            Plan::Key { keycode, shift } => type_key(session, keycode, shift)?,
+            Plan::Remap { .. } => {
+                return Err(
+                    "Current X11 lock/layout state cannot produce the Unicode character.".into(),
+                );
+            }
+        }
+        acknowledge()
+    })();
+    let restored = mapping.restore();
+    match (typed, restored) {
+        (Err(error), Err(cleanup)) => Err(format!("{error}; {cleanup}")),
+        (Err(error), _) => Err(error),
+        (Ok(()), restored) => restored,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn fixture_mapping() -> Result<Vec<Vec<xlib::XID>>, String> {
+    with_session(|session| {
+        let (mut min, mut max) = (0, 0);
+        unsafe {
+            (session.xlib.XDisplayKeycodes)(session.display, &mut min, &mut max);
+        }
+        (min..=max)
+            .map(|code| {
+                mapping_row(session, code as u8).map(|mut row| {
+                    while row.last() == Some(&0) {
+                        row.pop();
+                    }
+                    row
+                })
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+pub(super) struct FixtureCapsLock {
+    previous: bool,
+}
+#[cfg(test)]
+impl FixtureCapsLock {
+    /// Test driver only; call after binding the nonce-named disposable target.
+    pub(super) fn enable() -> Result<Self, String> {
+        with_session(|session| {
+            let state = keyboard_state(session)?;
+            let previous = state.locked_mods as u32 & xlib::LockMask != 0;
+            if unsafe {
+                (session.xlib.XkbLockModifiers)(
+                    session.display,
+                    0x100,
+                    xlib::LockMask,
+                    xlib::LockMask,
+                )
+            } == 0
+            {
+                return Err("Could not set fixture CapsLock".into());
+            }
+            sync(session);
+            Ok(Self { previous })
+        })
+    }
+}
+#[cfg(test)]
+impl Drop for FixtureCapsLock {
+    fn drop(&mut self) {
+        let _ = with_session(|session| {
+            unsafe {
+                (session.xlib.XkbLockModifiers)(
+                    session.display,
+                    0x100,
+                    xlib::LockMask,
+                    if self.previous { xlib::LockMask } else { 0 },
+                );
+            }
+            sync(session);
+            Ok(())
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoration_does_not_match_a_newer_mapping() {
+        assert!(same_mapping(&[0x61, 0, 0], &[0x61]));
+        assert!(!same_mapping(&[0x61, 0x62], &[0x61]));
+        assert!(!same_mapping(&[0x62], &[0x61]));
+        assert!(same_mapping(&[0, 0], &[]));
+    }
+
+    #[test]
+    fn keyboard_state_matches_xkb_native_abi() {
+        assert_eq!(std::mem::size_of::<KeyboardState>(), 18);
+        assert_eq!(std::mem::offset_of!(KeyboardState, locked_group), 1);
+        assert_eq!(std::mem::offset_of!(KeyboardState, mods), 6);
+        assert_eq!(std::mem::offset_of!(KeyboardState, latched_mods), 8);
+        assert_eq!(std::mem::offset_of!(KeyboardState, locked_mods), 9);
+        assert_eq!(std::mem::offset_of!(KeyboardState, ptr_buttons), 16);
+    }
+
+    #[test]
+    fn bounded_preflight_rejects_unsupported_suffix_before_output() {
+        assert!(validate_batch("hello", |c| c.is_ascii()).is_ok());
+        assert!(validate_batch("hello 世界", |c| c.is_ascii()).is_err());
+        assert!(validate_batch("hello\n", |_| true).is_err());
+        assert!(validate_batch(&"a".repeat(65), |_| true).is_err());
+        assert!(validate_batch(&"é".repeat(64), |_| true).is_ok());
+    }
 
     #[test]
     fn unicode_keysyms_follow_the_x11_encoding() {

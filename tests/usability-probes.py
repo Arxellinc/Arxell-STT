@@ -45,7 +45,7 @@ SCRIPT = r"""
   retention.value = '0'; retention.dispatchEvent(new Event('change', {bubbles:true}));
   await wait(350);
   await store.clearHistory();
-  for (let i = 0; i < 20; ++i) await store.archiveTranscript({text:`UX probe entry ${i}`, date:new Date().toISOString()}, 0);
+  window.testSeedHistory(Array.from({length:20}, (_, i) => ({text:`UX probe entry ${i}`, date:new Date().toISOString()})));
   let confirmation = '';
   window.confirm = text => { confirmation = text; return true; };
   $('#reset').click();

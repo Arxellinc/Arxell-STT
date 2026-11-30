@@ -50,6 +50,10 @@ pub enum SessionEvent {
         state: String,
         message: String,
     },
+    DeliveryFailure {
+        #[serde(flatten)]
+        failure: crate::desktop::DeliveryFailure,
+    },
     Warning {
         message: String,
     },
@@ -66,6 +70,23 @@ struct RunResult {
     segments: usize,
     fed_ms: u64,
     max_feed_ms: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SessionOptions {
+    pub wait_for_focus: bool,
+    pub hold_to_speak: bool,
+}
+
+fn effective_settings(settings: &Settings, options: SessionOptions) -> Settings {
+    let mut effective = settings.clone();
+    if options.hold_to_speak {
+        effective.advanced.cues_enabled = false;
+        effective.advanced.cue.inactivity_ms = u64::MAX;
+        // A missing OS release signal must not leave a mic open indefinitely.
+        effective.advanced.max_session_seconds = effective.advanced.max_session_seconds.min(60);
+    }
+    effective
 }
 
 impl Default for RunResult {
@@ -263,14 +284,14 @@ pub fn run(
     app: AppHandle,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
-    abort: transcribe_cpp::CancelToken,
+    abort: crate::engine::CancelToken,
     running: Arc<AtomicBool>,
     settings: Settings,
     cancel_registered: bool,
-    wait_for_focus: bool,
+    options: SessionOptions,
 ) {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_inner(&app, &stop, &cancel, &abort, &settings, wait_for_focus)
+        run_inner(&app, &stop, &cancel, &abort, &settings, options)
     }));
     let result = result.unwrap_or_else(|_| {
         Err("Dictation worker failed. Restart the app before retrying.".into())
@@ -362,6 +383,20 @@ pub fn preload(app: &AppHandle) {
             state
                 .model_loading
                 .store(false, std::sync::atomic::Ordering::Release);
+            // A first-run transfer can finish while the initial preload is
+            // still observing a missing file. Retry only that race, not load
+            // failures; completion must not depend on a WebView listener.
+            let appeared = state
+                .model_status
+                .lock()
+                .is_ok_and(|s| *s == ModelStatus::Missing)
+                && state
+                    .settings
+                    .lock()
+                    .is_ok_and(|s| Path::new(&s.model_path).is_file());
+            if appeared {
+                preload(&app);
+            }
         });
     if spawned.is_err() {
         state
@@ -392,9 +427,9 @@ fn run_inner(
     app: &AppHandle,
     stop: &Arc<AtomicBool>,
     cancel: &Arc<AtomicBool>,
-    abort: &transcribe_cpp::CancelToken,
+    abort: &crate::engine::CancelToken,
     settings: &Settings,
-    wait_for_focus: bool,
+    options: SessionOptions,
 ) -> Result<&'static str, String> {
     settings.validate()?;
     if stop.load(Ordering::Relaxed) {
@@ -413,12 +448,17 @@ fn run_inner(
         match DesktopStream::start(
             app.clone(),
             cancel.clone(),
-            wait_for_focus,
+            options.wait_for_focus,
             settings.advanced.terminal_enabled,
         ) {
             Ok(stream) => Some(stream),
-            Err(message) => {
-                emit(app, SessionEvent::Warning { message });
+            Err(detail) => {
+                emit(
+                    app,
+                    SessionEvent::DeliveryFailure {
+                        failure: crate::desktop::DeliveryFailure::stopped(detail),
+                    },
+                );
                 None
             }
         }
@@ -473,29 +513,22 @@ fn run_inner(
 
     let started = Instant::now();
     let preset = settings.advanced.stream_preset;
+    // Hold-to-speak is stopped by a real release (or explicit stop/cancel/limit),
+    // not a spoken cue or thinking pause. Bind the target now, but don't publish
+    // any external text until capture has stopped and finalization completes.
+    let effective = effective_settings(settings, options);
+    let updates = if options.hold_to_speak {
+        None
+    } else {
+        desktop.as_ref()
+    };
     let result = if settings.advanced.vad_gating {
         run_gated(
-            app,
-            engine,
-            microphone,
-            settings,
-            preset,
-            abort,
-            stop,
-            cancel,
-            desktop.as_ref(),
+            app, engine, microphone, &effective, preset, abort, stop, cancel, updates,
         )
     } else {
         run_continuous(
-            app,
-            engine,
-            microphone,
-            settings,
-            preset,
-            abort,
-            stop,
-            cancel,
-            desktop.as_ref(),
+            app, engine, microphone, &effective, preset, abort, stop, cancel, updates,
         )
     }?;
     let wall_ms = started.elapsed().as_millis() as u64;
@@ -572,7 +605,7 @@ fn run_gated(
     mut microphone: Microphone,
     settings: &Settings,
     preset: StreamPreset,
-    abort: &transcribe_cpp::CancelToken,
+    abort: &crate::engine::CancelToken,
     stop: &Arc<AtomicBool>,
     cancel: &Arc<AtomicBool>,
     desktop: Option<&DesktopStream>,
@@ -581,7 +614,11 @@ fn run_gated(
     let mut result = RunResult::default();
     // Split at the short pre-cue pause; hold a cue candidate until the longer
     // confirmation pause completes.
-    let boundary = cue.pre_gap_ms.clamp(1, cue.confirm_ms.saturating_sub(1));
+    let boundary = if settings.advanced.cues_enabled {
+        cue.pre_gap_ms.clamp(1, cue.confirm_ms.saturating_sub(1))
+    } else {
+        settings.advanced.utterance_end_ms
+    };
     let mut preroll = VecDeque::new();
     let mut session_text = String::new();
     let mut pending: Option<(CueAction, String, u64)> = None;
@@ -730,7 +767,7 @@ fn run_continuous(
     microphone: Microphone,
     settings: &Settings,
     preset: StreamPreset,
-    abort: &transcribe_cpp::CancelToken,
+    abort: &crate::engine::CancelToken,
     stop: &Arc<AtomicBool>,
     cancel: &Arc<AtomicBool>,
     desktop: Option<&DesktopStream>,
@@ -829,6 +866,7 @@ pub(crate) fn emit(app: &AppHandle, event: SessionEvent) {
     let revision = if let Ok(mut snapshot) = app_state.snapshot.lock() {
         if snapshot.session_id != session_id {
             snapshot.text.clear();
+            snapshot.delivery_failure = None;
             snapshot.started_at = Some(Instant::now());
             snapshot.first_text_emitted = false;
         }
@@ -844,6 +882,9 @@ pub(crate) fn emit(app: &AppHandle, event: SessionEvent) {
                 snapshot.text = text.clone()
             }
             SessionEvent::Backend { backend, .. } => snapshot.backend = backend.clone(),
+            SessionEvent::DeliveryFailure { failure } => {
+                snapshot.delivery_failure = Some(failure.clone());
+            }
             _ => {}
         }
         snapshot.revision
@@ -857,10 +898,30 @@ pub(crate) fn emit(app: &AppHandle, event: SessionEvent) {
     }
     match &event {
         SessionEvent::State { state } => {
+            let failed = app_state
+                .snapshot
+                .lock()
+                .is_ok_and(|snapshot| snapshot.delivery_failure.is_some());
+            if failed {
+                crate::indicator::update(app, &format!("{state} · desktop typing stopped"));
+            } else {
+                crate::indicator::update(app, state);
+            }
+        }
+        SessionEvent::DeliveryFailure { .. } => {
+            crate::indicator::update(app, "desktop typing stopped · transcript retained")
+        }
+        _ => {}
+    }
+    match &event {
+        SessionEvent::State { state } => {
             crate::app::trace(format_args!("session id={session_id} state={state}"))
         }
         SessionEvent::Delivery { state, .. } => {
             crate::app::trace(format_args!("delivery session={session_id} state={state}"))
+        }
+        SessionEvent::DeliveryFailure { .. } => {
+            crate::app::trace(format_args!("delivery session={session_id} state=stopped"))
         }
         SessionEvent::Final { text, .. } => crate::app::trace(format_args!(
             "session id={session_id} final_characters={}",
@@ -897,6 +958,30 @@ mod tests {
     use super::*;
     use crate::cue::CueConfig;
 
+    #[test]
+    fn hold_sessions_ignore_cues_and_thinking_pauses_but_have_a_hard_limit() {
+        let mut settings = Settings::default();
+        settings.advanced.cues_enabled = true;
+        let effective = effective_settings(
+            &settings,
+            SessionOptions {
+                hold_to_speak: true,
+                wait_for_focus: false,
+            },
+        );
+        assert!(!effective.advanced.cues_enabled);
+        assert_eq!(effective.advanced.cue.inactivity_ms, u64::MAX);
+        assert_eq!(effective.advanced.max_session_seconds, 60);
+        assert!(settings.advanced.cues_enabled);
+        assert_eq!(
+            effective_settings(&settings, SessionOptions::default())
+                .advanced
+                .cue
+                .inactivity_ms,
+            settings.advanced.cue.inactivity_ms
+        );
+    }
+
     fn frame(seq: u64, start: u64, end: u64, speech: bool) -> AudioFrame {
         AudioFrame {
             seq,
@@ -909,6 +994,11 @@ mod tests {
 
     #[test]
     fn live_utterance_keeps_short_pauses_and_stops_at_boundary_or_limit() {
+        // Ordinary dictation keeps context across short natural pauses.
+        let normal = Settings::default().advanced.utterance_end_ms;
+        assert!(!utterance_ended(400, 1_000, 1_256, normal, 600_000));
+        assert!(!utterance_ended(400, 1_000, 2_199, normal, 600_000));
+        assert!(utterance_ended(400, 1_000, 2_200, normal, 600_000));
         // Speech and short pauses must continue feeding the SAME live stream.
         assert!(!utterance_ended(400, 1_000, 1_000, 250, 600_000));
         assert!(!utterance_ended(400, 1_000, 1_240, 250, 600_000));

@@ -23,12 +23,13 @@ export function shortcutFromEvent(event) {
   if (event.altKey) modifiers.push("Alt");
   if (event.shiftKey) modifiers.push("Shift");
   if (event.metaKey) modifiers.push("Super");
-  if (!modifiers.length) throw new Error("Include Ctrl, Alt, Shift, or the Super/Command key.");
   const code = event.code;
+  const isFunctionKey = /^F([1-9]|1[0-9]|2[0-4])$/.test(code);
+  if (!modifiers.length && !isFunctionKey) throw new Error("Use a function key such as F8, or include Ctrl, Alt, Shift, or Super/Command.");
   let key;
   if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
   else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
-  else if (/^(F([1-9]|1[0-9]|2[0-4])|Numpad[0-9])$/.test(code) || NAMED_KEYS.has(code)) key = code;
+  else if (isFunctionKey || /^Numpad[0-9]$/.test(code) || NAMED_KEYS.has(code)) key = code;
   else throw new Error("This key is not supported. Try another combination.");
   return [...modifiers, key].join("+");
 }
@@ -97,7 +98,7 @@ export class ShortcutRecorder {
       }
       this.state("recording");
       this.button.focus();
-      this.hint.textContent = "Press your combination, then click Stop recording to set it. Escape cancels. System-reserved shortcuts may not be available.";
+      this.hint.textContent = "Press a function key or combination, then click Stop recording to set it. Escape cancels. System-reserved shortcuts may not be available.";
     } catch (error) {
       // begin may have succeeded before a subsequent operation failed.
       await this.end().catch(() => {});

@@ -11,7 +11,7 @@ use std::{
 };
 use zbus::{
     blocking::{Connection, Proxy, connection::Builder},
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
+    zvariant::{DynamicType, OwnedFd, OwnedObjectPath, OwnedValue, Value},
 };
 
 pub const SERVICE: &str = "org.freedesktop.portal.Desktop";
@@ -215,8 +215,32 @@ pub struct Session {
     pub connection: Connection,
     pub path: OwnedObjectPath,
     closed: Arc<AtomicBool>,
+    eis_keyboard: Option<super::eis_keyboard::Keyboard>,
 }
 impl Session {
+    pub fn preflight_text(&self, text: &str) -> Result<(), String> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err("Wayland keyboard access was closed.".into());
+        }
+        if let Some(keyboard) = &self.eis_keyboard {
+            keyboard.preflight_text(text)?;
+        }
+        Ok(())
+    }
+    pub fn keyboard_blocked(&self) -> Option<bool> {
+        self.eis_keyboard
+            .as_ref()
+            .map(|keyboard| self.closed.load(Ordering::Acquire) || keyboard.blocked())
+    }
+
+    fn keyboard_ready(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && self
+                .eis_keyboard
+                .as_ref()
+                .is_none_or(|keyboard| keyboard.ready())
+    }
+
     pub fn close(&self) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
@@ -269,16 +293,21 @@ pub fn create_session(interface: &str) -> Result<Session, String> {
         connection,
         path: object_path,
         closed: Arc::new(AtomicBool::new(false)),
+        eis_keyboard: None,
     })
 }
 pub fn keyboard_ready() -> bool {
-    KEYBOARD.lock().is_ok_and(|s| s.is_some())
+    KEYBOARD
+        .lock()
+        .is_ok_and(|s| s.as_ref().is_some_and(|session| session.keyboard_ready()))
 }
 pub fn keyboard() -> Result<Arc<Session>, String> {
     KEYBOARD
         .lock()
         .map_err(|_| "Keyboard permission state failed")?
-        .clone()
+        .as_ref()
+        .filter(|session| session.keyboard_ready())
+        .cloned()
         .ok_or_else(|| {
             "Grant keyboard access in Settings → Shortcuts & delivery before typing into Electron/browser editors or terminals on Wayland."
                 .into()
@@ -322,13 +351,16 @@ fn watch_keyboard(session: &Arc<Session>) -> Result<(), String> {
                     break;
                 }
             }
-            if let Some(expired) = weak.upgrade()
-                && let Ok(mut slot) = KEYBOARD.lock()
-                && slot
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &expired))
-            {
-                *slot = None;
+            if let Some(expired) = weak.upgrade() {
+                // A worker can still hold this Arc after the portal revokes it.
+                expired.closed.store(true, Ordering::Release);
+                if let Ok(mut slot) = KEYBOARD.lock()
+                    && slot
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &expired))
+                {
+                    *slot = None;
+                }
             }
         })
         .map_err(|e| e.to_string())?;
@@ -346,7 +378,14 @@ pub fn prepare_keyboard_with_parent(parent: &str) -> Result<(), String> {
     if keyboard_ready() {
         return Ok(());
     }
-    let session = create_session(REMOTE)?;
+    let stale = KEYBOARD
+        .lock()
+        .map_err(|_| "Keyboard permission state failed")?
+        .take();
+    if let Some(stale) = stale {
+        stale.close();
+    }
+    let mut session = create_session(REMOTE)?;
     let handle = token();
     let options = HashMap::from([
         ("handle_token", Value::from(handle.as_str())),
@@ -375,6 +414,30 @@ pub fn prepare_keyboard_with_parent(parent: &str) -> Result<(), String> {
     if devices & 1 == 0 {
         return Err("The desktop did not authorize keyboard access.".into());
     }
+    // Prefer the portal's EIS keyboard: it supplies actual modifier state
+    // even if the GlobalShortcuts portal misses a chord's release.
+    {
+        let proxy =
+            Proxy::new(&session.connection, SERVICE, PATH, REMOTE).map_err(|e| e.to_string())?;
+        let options: HashMap<&str, Value<'_>> = HashMap::new();
+        match proxy.call::<_, _, OwnedFd>("ConnectToEIS", &(&session.path, options)) {
+            Ok(fd) => {
+                session.eis_keyboard = Some(super::eis_keyboard::Keyboard::start(fd.into())?);
+                crate::app::trace(format_args!("desktop keyboard transport=eis"));
+            }
+            Err(zbus::Error::MethodError(name, _, _))
+                if matches!(
+                    name.as_str(),
+                    "org.freedesktop.DBus.Error.UnknownMethod"
+                        | "org.freedesktop.DBus.Error.NotSupported"
+                        | "org.freedesktop.portal.Error.NotImplemented"
+                ) =>
+            {
+                crate::app::trace(format_args!("desktop keyboard transport=legacy"))
+            }
+            Err(error) => return Err(format!("Could not start the Wayland keyboard: {error}")),
+        }
+    }
     let session = Arc::new(session);
     watch_keyboard(&session)?;
     *KEYBOARD
@@ -385,6 +448,12 @@ pub fn prepare_keyboard_with_parent(parent: &str) -> Result<(), String> {
 pub fn type_character(session: &Session, c: char) -> Result<(), String> {
     if c.is_control() {
         return Err("Control character refused.".into());
+    }
+    if session.closed.load(Ordering::Acquire) {
+        return Err("Wayland keyboard access was closed. Grant access again in Settings.".into());
+    }
+    if let Some(keyboard) = &session.eis_keyboard {
+        return keyboard.type_character(c);
     }
     let code = c as u32;
     let keysym = if code <= 0xff {

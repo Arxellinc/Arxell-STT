@@ -33,37 +33,83 @@ impl Parent {
         }
         let (reply, response) = oneshot::channel();
         let native_window = window.clone();
-        window.run_on_main_thread(move || {
-            let _ = native_window.unminimize();
-            let _ = native_window.show();
-            let _ = native_window.set_focus();
-            let native = native_window.gtk_window().ok().and_then(|window| window.window());
-            let Some(native) = native else {
-                let _ = reply.send(Err("The application window is not available for the system permission dialog.".into()));
-                return;
-            };
-            if native.type_().name() != "GdkWaylandWindow" {
-                let _ = reply.send(Err("A Wayland parent window could not be exported. Check the application display backend before requesting keyboard access.".into()));
-                return;
-            }
-            let data = Box::into_raw(Box::new(Some(reply)));
-            let native_ptr: *mut gtk::gdk::ffi::GdkWindow = native.to_glib_none().0;
-            // SAFETY: `native` is a live GdkWaylandWindow on the GTK thread.
-            // GTK owns the boxed sender only on success and calls destroy once.
-            let ok = unsafe { gdkwayland_sys::gdk_wayland_window_export_handle(
-                native_ptr.cast(), Some(exported_handle), data.cast(), Some(destroy_reply)
-            ) };
-            if ok == 0 {
-                // SAFETY: failed export did not take ownership of user_data.
-                let mut reply: Box<Reply> = unsafe { Box::from_raw(data) };
-                if let Some(reply) = reply.take() { let _ = reply.send(Err("The desktop could not export a parent for its permission dialog.".into())); }
-            } else { exported.store(true, Ordering::Release); }
-        }).map_err(|e| e.to_string())?;
+        window
+            .run_on_main_thread(move || {
+                let _ = native_window.unminimize();
+                let _ = native_window.show();
+                let _ = native_window.set_focus();
+                let native = native_window
+                    .gtk_window()
+                    .ok()
+                    .and_then(|window| window.window());
+                let Some(native) = native else {
+                    let _ = reply.send(Err(
+                        "The application window is not available for the system permission dialog."
+                            .into(),
+                    ));
+                    return;
+                };
+                if native.type_().name() != "GdkWaylandWindow" {
+                    // A Wayland desktop can host an XWayland Arxell window. Portal
+                    // parent IDs describe the actual window backend, not the env.
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    let result = native_window
+                        .window_handle()
+                        .map_err(|e| e.to_string())
+                        .and_then(|handle| match handle.as_raw() {
+                            RawWindowHandle::Xlib(window) if window.window != 0 => {
+                                Ok(format!("x11:{:x}", window.window))
+                            }
+                            RawWindowHandle::Xcb(window) => {
+                                Ok(format!("x11:{:x}", window.window.get()))
+                            }
+                            _ => Err(
+                                "The application window backend cannot supply a portal parent ID."
+                                    .into(),
+                            ),
+                        });
+                    let _ = reply.send(result);
+                    return;
+                }
+                let data = Box::into_raw(Box::new(Some(reply)));
+                let native_ptr: *mut gtk::gdk::ffi::GdkWindow = native.to_glib_none().0;
+                // SAFETY: `native` is a live GdkWaylandWindow on the GTK thread.
+                // GTK owns the boxed sender only on success and calls destroy once.
+                let ok = unsafe {
+                    gdkwayland_sys::gdk_wayland_window_export_handle(
+                        native_ptr.cast(),
+                        Some(exported_handle),
+                        data.cast(),
+                        Some(destroy_reply),
+                    )
+                };
+                if ok == 0 {
+                    // SAFETY: failed export did not take ownership of user_data.
+                    let mut reply: Box<Reply> = unsafe { Box::from_raw(data) };
+                    if let Some(reply) = reply.take() {
+                        let _ = reply.send(Err(
+                            "The desktop could not export a parent for its permission dialog."
+                                .into(),
+                        ));
+                    }
+                } else {
+                    exported.store(true, Ordering::Release);
+                }
+            })
+            .map_err(|e| e.to_string())?;
         parent.id = tokio::time::timeout(Duration::from_secs(5), response)
             .await
             .map_err(|_| "Exporting the system dialog parent timed out.")?
             .map_err(|_| "The permission dialog parent was closed.")??;
         crate::app::trace(format_args!("portal parent exported=true"));
+        crate::app::trace(format_args!(
+            "portal parent backend={}",
+            if parent.id.starts_with("x11:") {
+                "x11"
+            } else {
+                "wayland"
+            }
+        ));
         Ok(parent)
     }
 }

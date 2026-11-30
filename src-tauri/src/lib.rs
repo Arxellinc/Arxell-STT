@@ -1,15 +1,16 @@
+mod activation;
 #[allow(dead_code)]
 mod app;
 pub mod audio;
 pub mod capture;
 pub mod cue;
-#[allow(dead_code)]
-mod delivery;
 mod desktop;
 pub mod engine;
 mod gate;
 #[allow(dead_code)]
 mod host_api;
+mod indicator;
+mod instance;
 mod live;
 pub mod mic;
 mod model_store;
@@ -17,24 +18,29 @@ mod model_store;
 mod platform;
 pub mod segmenter;
 pub mod segments;
-#[allow(dead_code)]
 mod session;
 #[allow(dead_code)]
 mod settings;
 mod setup;
 mod shortcuts;
-#[allow(dead_code)]
-mod submit;
-#[allow(dead_code)]
-mod target;
+mod store;
 mod ui;
 
 pub fn run() {
     use tauri::{Emitter, Manager};
+    let command = match activation::parse(std::env::args().skip(1)) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("arxell: {message}");
+            std::process::exit(2);
+        }
+    };
     let app = tauri::Builder::default()
+        // Ownership must be established before settings, shortcuts or downloads.
+        .plugin(instance::plugin(command))
         .manage(app::AppState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle();
             app::trace(format_args!("startup version={} build={}", app::VERSION, app::BUILD_ID));
             let state = app.state::<app::AppState>();
@@ -46,6 +52,7 @@ pub fn run() {
                     (settings::Settings::default(), false)
                 }
             };
+            app::trace(format_args!("startup shortcut_configured={} settings_fallback={}", !settings.shortcut.is_empty(), state.setup_error.lock().is_ok_and(|e| e.is_some())));
             // Persist an upgrade so the file matches the effective behavior.
             if migrated && let Err(error) = settings.save(&path) {
                 eprintln!("arxell: could not persist migrated settings: {error}");
@@ -55,6 +62,7 @@ pub fn run() {
             }
             if settings.advanced.api_token.is_empty() { settings.advanced.api_token = ui::new_api_token()?; }
             if let Err(error) = shortcuts::apply(handle, "", &settings.shortcut) {
+                app::trace(format_args!("startup shortcut_registration=failed"));
                 *state.setup_error.lock().map_err(|_| "setup lock poisoned")? = Some(error);
                 // Keep the configured feature required: failed authorization
                 // must not silently turn it off and allow a false Ready state.
@@ -71,6 +79,23 @@ pub fn run() {
             let x11_keyboard = settings.advanced.x11_keyboard_enabled;
             *state.settings.lock().map_err(|_| "settings lock poisoned")? = settings;
             crate::platform::set_x11_keyboard(x11_keyboard);
+            // Transcripts are host-owned so a backgrounded or reloaded WebView
+            // cannot lose a draft. Failure is reported without blocking dictation.
+            let transcript_directory = app.path().app_data_dir()?.join("transcripts");
+            match store::Store::start(&transcript_directory) {
+                Ok(store) => {
+                    *state
+                        .transcripts
+                        .lock()
+                        .map_err(|_| "transcript lock poisoned")? = Some(store);
+                }
+                Err(error) => {
+                    eprintln!("arxell: transcript storage unavailable: {error}");
+                    *state.setup_error.lock().map_err(|_| "setup lock poisoned")? = Some(format!(
+                        "Transcript history and draft recovery are unavailable: {error}. Dictation still works, but text may not survive a reload."
+                    ));
+                }
+            }
             // First run with the curated default model: fetch it automatically
             // so dictation works without a trip to Settings. A user-chosen
             // custom model path is never replaced (see model_store::auto_fetch).
@@ -79,6 +104,15 @@ pub fn run() {
             }
             // The app should normally never sit without a loaded model.
             live::preload(handle);
+            state.activation_ready.store(true, std::sync::atomic::Ordering::Release);
+            if let Err(error) = indicator::install(handle) {
+                eprintln!("arxell: background indicator unavailable: {error}");
+            }
+            // Cold CLI invocations open setup only. Never defer an activation
+            // until model loading/permission checks finish in a different app.
+            if command != activation::Command::Show {
+                let _ = handle.emit("shortcut-error", "Arxell was not running. Complete setup, then invoke the command again.");
+            }
             let handle = handle.clone();
             std::thread::Builder::new().name("idle-unload".into()).spawn(move || {
                 let state = handle.state::<app::AppState>();
@@ -114,8 +148,15 @@ pub fn run() {
             ui::save_settings,
             ui::input_devices,
             ui::save_transcript,
+            ui::transcript_load,
+            ui::transcript_save_draft,
+            ui::transcript_replace_draft,
+            ui::transcript_trim_history,
+            ui::transcript_clear_history,
+            ui::transcript_import,
             ui::model_catalogue,
             ui::model_status,
+            ui::model_download_status,
             ui::preload_model,
             ui::new_api_token,
             ui::download_model,
@@ -139,6 +180,10 @@ pub fn run() {
             state
                 .exiting
                 .store(true, std::sync::atomic::Ordering::Relaxed);
+            state
+                .activation_ready
+                .store(false, std::sync::atomic::Ordering::Release);
+            handle.state::<instance::Owner>().stop();
             if let Ok(session) = state.session.lock()
                 && let Some(session) = session.as_ref()
             {

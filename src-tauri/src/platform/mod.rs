@@ -1,5 +1,7 @@
 //! Platform-specific focus verification and text-only delivery.
 #[cfg(target_os = "linux")]
+mod eis_keyboard;
+#[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -28,6 +30,19 @@ pub struct DesktopStatus {
     pub message: String,
 }
 
+/// Wayland can deliver directly to AT-SPI EditableText fields without the
+/// compositor's keyboard session. Only the fallback requires that session.
+pub fn keyboard_access_is_optional() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        portal::wayland()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 pub fn status() -> DesktopStatus {
     #[cfg(target_os = "linux")]
     {
@@ -42,7 +57,7 @@ pub fn status() -> DesktopStatus {
                 message: if ready {
                     "Accessibility ready. Electron/browser editors and terminals use authorized keyboard input; no Enter is sent.".into()
                 } else {
-                    "Keyboard access is required for Electron/browser editors and terminals. Choose Grant access and approve the system dialog.".into()
+                    "Keyboard access is optional. Choose Grant access for editors and terminals that require keyboard delivery; in-app dictation and direct accessibility edits do not need it.".into()
                 },
             }
         } else {

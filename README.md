@@ -1,217 +1,306 @@
 # Arxell Speak
 
-Local-first dictation for Arxell. Rust/Tauri host, transcribe.cpp engine, one
-curated model at a time.
+**In-progress refactor:** See [implementation plan and verified progress](docs/IMPLEMENTATION-PLAN.md).
+Current source separates optional shortcut/desktop access from microphone/model
+readiness, defaults spoken controls off for new settings, preserves history
+retention on Restore defaults, and refuses to overwrite existing exports.
+Older preview-artifact notes below describe those artifacts, not acceptance of
+these source changes.
 
-Status: in-app dictation, local history, model setup, settings, local API, and
-host-owned cross-app streaming delivery are implemented. Linux delivery has been
-checked against an isolated real GTK field; Windows/macOS adapters have been
-cross-target type-checked, not hardware-validated. Universal all-platform
-production stability is not yet established. See `docs/DESKTOP-DELIVERY.md` for
-permissions, measured evidence, limits and the remaining release gates.
+Current source also adds [hold-to-speak, CLI activation and tray controls](docs/ACTIVATION.md),
+profile-scoped single-instance ownership, and more detailed delivery diagnostics.
+Native Linux evidence is limited to the isolated GNOME Wayland/Ptyxis cases
+recorded in the implementation plan; Windows/macOS acceptance is still pending.
+Reproduced-and-fixed X11 Unicode delivery evidence is recorded in
+[desktop delivery validation](docs/DESKTOP-DELIVERY-VALIDATION.md).
 
-## What is here
+Local-first English dictation: a Rust/Tauri desktop host, a vanilla JavaScript
+interface, and a pinned Parakeet speech model running through `transcribe.cpp`.
 
-- `src-tauri/` — Rust host. Flat modules: `session`, `cue`, `segmenter`,
-  `capture`, `mic`, `engine`, `delivery`, `submit`, `target`, `settings`,
-  `host_api`, `ui`. `platform/` is the only subdirectory.
-- `ui/` — vanilla HTML/CSS/JS, no frontend framework.
-- `dev-build.sh` — builds directly from this checkout; caches stay in `.local/`.
-- `docs/build-plan.md` — toolchain, milestones, CI and GPU policy.
-- `.github/workflows/` — CPU test/build for Linux/Windows/macOS and tagged
-  release builds (Linux Vulkan, macOS Metal, Windows CPU).
-- `docs/review/` — source review, interfaces, tests, runtime results and decisions.
-- `docs/IMPLEMENTATION-PLAN.md` — remaining phases and acceptance gates.
+**Current candidate: 0.1.2-rc.6 — internal test preview.** This is not a public
+production release. Automated tests, a native build, an installed-app test, and
+microphone-to-destination acceptance are different kinds of evidence; none
+substitutes for the others.
 
-## Build and run
+- [Internal preview installation and test checklist](docs/INTERNAL-PREVIEW.md)
+- [Production-readiness backlog and remaining release gates](docs/PRODUCTION-READINESS.md)
 
-The build machine needs Rust, Tauri Linux libraries, cmake, pkg-config and
-Vulkan tools. See `build-plan.md` for the exact install commands.
+## Current functionality
+
+- Live microphone dictation with voice-activity detection, streaming text,
+  silence-stop, explicit stop/cancel, and configurable spoken controls.
+- Editable current transcript; copy, text-file export, and resume.
+- Host-owned local transcript history with retention limits and paging.
+- Host-owned draft checkpoints, atomic previous-transcript/new-draft
+  transitions, and restoration of interrupted text. Recovery never restarts
+  recording.
+- One curated model, resumable download, SHA-256 verification, eager loading,
+  and CPU/GPU selection.
+- Configurable global shortcut and host-owned streaming delivery into an
+  external application, subject to native access and destination checks.
+- Optional authenticated loopback transcription API, disabled by default.
+
+These features are implemented, not universally hardware-validated. Windows
+and macOS microphone, permissions, installed operation, and cross-application
+input remain platform acceptance work. Linux results do not establish that
+other platforms or every application work.
+
+## GPU compatibility
+
+Desktop builds include GPU support, but do not require it for every session.
+The independent headless worker defaults to a CPU-only build:
+
+| Platform | Included GPU backend | Intended device families |
+| --- | --- | --- |
+| Windows / Linux | Vulkan | Compatible NVIDIA, AMD, and Intel discrete/integrated GPUs |
+| macOS | Metal | Apple Silicon M-series GPUs |
+
+The pinned Vulkan implementation requires a Vulkan 1.2-or-newer runtime and
+16-bit storage-buffer support, as well as adequate available memory. Driver
+capabilities and actual inference must be checked on each claimed GPU. No
+minimum VRAM figure or certified GPU-model list has been established.
+
+**Auto** tries the platform GPU and falls back to CPU if model loading fails.
+**CPU only** and **GPU only** are available; GPU only reports an error rather
+than falling back. Fallback does not guarantee recovery from a missing runtime
+DLL or a driver crash. CUDA, ROCm, NPUs, multi-GPU pooling, and an in-app exact
+GPU picker are not enabled in this application configuration. Intel Macs are
+not an established support target.
+
+Users need the appropriate graphics driver/runtime, not the development SDK.
+Builders need Vulkan headers, the loader import library, and shader tools on
+Windows/Linux; macOS uses its Metal toolchain.
+
+## First run and model setup
+
+The curated model is **Parakeet Unified English 0.6B Q4_K_M**, 477,274,496 bytes
+(about 477 MB). Its expected SHA-256 is:
+
+```text
+a8bf3de2b393bd14ead5a858c3748d5e3b07a20fdeabdd3b498fba4f463fa929
+```
+
+On a new installed profile, the host downloads the model to its application-data
+`models/` directory. The model is separate from the installer. The setup panel
+shows download progress, verification, and model loading; cancellation retains
+partial data, and retry resumes it when possible. Recording stays unavailable
+until the model is loaded and the current enabled access requirements pass.
+
+Download status is stored in the native host and can be queried after a WebView
+reload. The host saves the default selection and initiates loading after a
+successful transfer; it does not depend on a frontend completion listener. A
+user-selected custom path is not silently replaced, including if it changes
+while a transfer is running. A custom file must still match the curated model.
+
+First-run internet access is required unless a verified model is already
+available. Subsequent transcription is local; audio is not uploaded for
+recognition. Real offline, disk-full, interrupted-transfer, and driver failure
+acceptance remain part of the readiness backlog.
+
+## Transcript recovery and privacy
+
+While text is changing, checkpoint scheduling is throttled to 250 ms rather
+than postponed until speech stops. The Rust host appends each checkpoint to a
+local journal and acknowledges it only after flushing and `fsync`; the WebView is
+not the durability boundary. This reduces but does not eliminate loss from an OS
+crash or power failure, and checkpoints still held in memory can be lost.
+
+Starting a different transcript archives the previous text and replaces the
+current draft in **one journal record**. A failed host write blocks later
+checkpoints from overwriting the previous recoverable draft and displays a
+persistent **Retry saving** warning. Keep that window open and copy/export
+important text if storage is failing. Pending writes held only in memory cannot
+survive process termination.
+
+Interrupted drafts are restored as text, not restarted recordings. A native
+process/session identity distinguishes a WebView reload of a running session
+from a new process, avoiding a duplicate archive for the same session.
+
+History is local host storage in the app-data directory (a JSONL journal,
+`0600` on Unix). Audio is not saved by the app. Hiding history does not stop
+saving it.
+Retention defaults to 10 archived transcripts; unlimited history is paged and
+still capped at 10,000 entries. Reducing retention permanently deletes older
+entries. Existing WebView IndexedDB history is imported once; if that read fails,
+the old database is preserved and new history continues in the host store.
+**Known limitations:** a colliding export filename reports an error rather than
+offering Save As, and OS-crash/power-loss acceptance is still pending. See the
+readiness checklist.
+
+## Cross-application typing and permissions
+
+Only stable recognition text is sent to the dedicated desktop delivery worker;
+tentative text stays in Arxell. The worker binds one destination, checks focus,
+and stops after an ambiguous insertion instead of replaying potentially
+already-delivered text. It does not use the clipboard or automatically send
+Enter. Already-delivered text is not erased when a session is cancelled.
+
+- **Windows:** UI Automation and Unicode `SendInput`; password and elevated
+  destinations are refused where detectable. Real application testing is pending.
+- **macOS:** Accessibility permission is required for external typing, plus
+  microphone access for recording. Packaged permission testing is pending.
+- **Linux / Wayland:** in-app dictation and direct accessibility edits do not
+  need keyboard access. For editors or terminals that require keyboard input,
+  select **Grant access** under **Settings → Shortcuts & delivery** and approve
+  the **Allow remote interaction** dialog. Arxell does not request keyboard
+  access at startup. Global shortcut authorization is separate. When the
+  compositor supports remote keyboard state via EIS, Arxell checks that state
+  rather than relying on the shortcut-release event. On older portals without
+  EIS, keyboard delivery still requires the shortcut release to be reported.
+  EIS keyboard delivery can type characters available on the active keyboard
+  layout; if a character cannot be typed, the full transcript stays in Arxell.
+- **Linux / X11:** keyboard delivery requires the explicit in-app X11 setting;
+  there is no equivalent system consent dialog.
+
+External and terminal typing currently default to enabled. Terminal input cannot
+reliably identify every secure prompt or application input mode. Use only an
+intended disposable input area when testing. On platforms that require desktop
+access, disable external typing if access is unavailable. Clear an unavailable
+shortcut to use the microphone button instead.
+
+## Build from source
+
+For GUI-independent CPU transcription and the local worker, see
+[Headless core and worker](docs/HEADLESS.md).
+For opt-in authenticated loopback REST, see [REST API](docs/REST-API.md).
+Optional pinned-TLS peers and remote-only builds: [LAN mode](docs/LAN.md).
+Optional offline-verified model directories: [Model bundles](docs/MODEL-BUNDLES.md).
+
+Use Rust, Node.js/npm for packaging, CMake, and the platform's Tauri/native build
+prerequisites. Dependencies are pinned by the workspace `Cargo.lock` and
+`package-lock.json`; native engine code is pinned to `transcribe.cpp` v0.4.1.
+
+### Linux development
+
+Install the Linux Tauri dependencies and the XKB development library
+(`libxkbcommon-dev` on Ubuntu).
 
 ```bash
+npm ci
 ./dev-build.sh check
 ./dev-build.sh build
 ./dev-build.sh run
 ./dev-build.sh test
+./dev-build.sh lint
 ```
 
-The canonical working directory is `/home/user/Projects/arxell-stt`.
-There is no network-share mirror step. Local shader tools, research copies and
-archived prototypes live in ignored `.local/`; build output is `.local/target/`.
-See `MIGRATION.md` for the consolidation record.
+The helper keeps build output in `.local/target/` and uses existing local shader
+tools when present. It exports a checkout-local `ARXELL_MODEL` path for development;
+that is intentionally different from an installed first-run profile. Do not
+use that environment override when testing automatic installed-model setup.
 
-## Linux installation packages
-
-Use the `.deb` installer on Debian/Ubuntu, or run the portable `.AppImage`;
-end users do not need Rust, Node.js, or the source checkout. Open the `.deb` with
-your package installer, or install it with `sudo apt install ./"Arxell Speak_0.1.1_amd64.deb"`,
-then launch **Arxell Speak** from the application menu. For AppImage, enable its
-executable permission and open it. Existing app settings/history are preserved;
-the speech model is separate from the installer.
-
-To **build** packages on Linux with the build prerequisites installed:
+Linux packages:
 
 ```bash
-npm ci
-./dev-build.sh package                 # .deb and AppImage
-./dev-build.sh package deb             # .deb only
+./dev-build.sh package           # .deb and AppImage
+./dev-build.sh package deb
 ```
 
-Artifacts are under `.local/target/release/bundle/{deb,appimage}/`.
-The helper uses Tauri's production build and derives Debian library dependencies
-from the actual executable using `dpkg-shlibdeps` (requires `dpkg-dev`). This
-includes audio, Vulkan, and the build distribution's OpenSSL ABI. A package built
-on a newer distribution is not automatically compatible with older ones; use an
-appropriate older build baseline for broad release compatibility. If available,
-GNU `cp` is used locally for bundling to avoid an Ubuntu uutils `--parents` bug;
-system tool settings are not changed.
+Artifacts are in `.local/target/release/bundle/`. Debian dependencies are derived
+from the executable using `dpkg-shlibdeps`. A package built on a newer Linux
+release is not automatically compatible with older distributions. Prior local
+packages do not establish that this candidate is install-tested.
 
-## Model
+### Windows internal preview
 
-Default: `parakeet-unified-en-0.6b` Q4_K_M, 477 MB, Efficient streaming preset
-(1.2 s lookahead). Responsive (0.72 s) and Accurate (2.08 s) are also available.
+With MSVC C++ Build Tools, Rust, Node/npm, CMake, a Vulkan SDK, and an installed
+SPIRV-Headers CMake package available:
 
-- Expected SHA-256:
-  `a8bf3de2b393bd14ead5a858c3748d5e3b07a20fdeabdd3b498fba4f463fa929`
-- Default local path:
-  `models/parakeet-unified-en-0.6b-Q4_K_M.gguf` (the helper exports the absolute path)
+```powershell
+.\scripts\build-windows-preview.ps1 -VulkanSdk '<SDK directory>' -SpirvHeaders '<headers prefix>' -TargetDirectory '<clean candidate build directory>'
+```
 
-On first run the app downloads the curated default automatically (477 MB,
-resumable, SHA-256 verified before install) into its app-data directory;
-progress is shown in the setup panel and can be cancelled or retried. A
-user-chosen custom model path in Settings is never replaced by the automatic
-download.
+Pin SPIRV-Headers to commit `6efe5ae6b7c6ad29da3f2cc3f164b9c3d72b78b1`
+(the Linux CI pin) and install its headers/CMake package with CMake to the chosen
+prefix. The older Vulkan SDK alone does not provide that package. Use a dedicated
+clean target for the first candidate build: copied CMake caches can retain
+absolute paths to a different SDK or Windows account. Windows execution policy
+may require an explicitly approved process-scoped script invocation; the helper
+does not change persistent execution policy.
 
-The app uses one model at a time. `Engine` probes the platform GPU, falls back to
-CPU once at load, and reports the actual backend/device. Advanced settings expose
-Auto / CPU only / GPU only.
+The script sets build environment variables only for its process, runs Windows
+Rust tests, and uses Tauri to produce an unsigned x64 NSIS installer. It writes
+`preview-artifacts/` with an explicitly named internal-preview installer,
+installation notes, SHA-256 checksums, and a build receipt. It does not install
+system SDKs or drivers. Source-snapshot builds can include `SOURCE-INFO.json`
+with the baseline commit and per-file hashes; a dirty worktree must not be
+mislabelled as an unmodified commit.
 
-Build features: Linux `--features vulkan`, macOS `--features metal`, Windows
-`--features vulkan` (or the default CPU build). `dev-build.sh` selects the local
-platform automatically.
+This preview uses the existing application identifier and data locations. It
+is **not an isolated side-by-side product**. Back up existing data and close
+older instances before installing or launching it.
 
-## Dictation and local history
+### CI status and limitations
 
-The default VAD-gated mode streams audio while you speak and finalizes each
-utterance at a pause; it no longer waits for a complete phrase before decoding.
-The model is preloaded at startup. Cold model loading and CPU-only operation can
-still take longer; wait for the green Ready indicator before measuring latency.
-Enable metadata diagnostics to log `start_to_text_ms` for live sessions.
-Efficient uses Responsive buffering for the first utterance, then efficient
-chunks for subsequent utterances; Accurate is left unchanged.
+The build workflow tests/builds Linux, Windows, and macOS. The release workflow
+can create draft packages, but is not a complete release-quality gate. The
+GPU-mandatory baseline passed Linux/macOS CI; its Windows job was cancelled
+during SDK installation. The local workflow changes replace the SDK installer
+with pinned archive extraction; they still require validation in CI.
 
-History is shown by default above the current transcript. Older cards show a
-timestamp, one-line preview and resume/save/copy actions; click the preview to
-expand it. History scrolls independently, keeping the current transcript and
-recording controls visible, with at least four lines for the active text.
+There is no published release established by this repository review. A previous
+Windows release executable had no GPU features in its build fingerprint and
+must not be treated as evidence for the current Vulkan candidate.
 
-Settings → Transcription history retains 3, 5, **10 (default)**, 20, 100 or
-unlimited older transcriptions. The current transcript is separate from that
-limit. History and the last completed/edited draft persist in the app's local
-WebView IndexedDB storage; audio is not saved. Hiding history does not disable
-storage. Reducing the limit permanently removes older records. Use Clear history
-to delete saved history without deleting the current transcript. Unlimited
-history is loaded in pages of 50 to avoid rendering the entire archive at once.
-
-## Typing into other applications
-
-Under **Settings → Shortcuts & delivery**, click **Record shortcut** beside
-**Dictation shortcut**, press the desired combination, then click **Stop recording**
-to save it automatically. Enter also confirms; Escape, leaving Settings, or
-switching windows cancels and keeps the previous binding. On Wayland, approve
-the system shortcut dialog; use **Authorize / retry** if needed. Clear the field
-to disable the shortcut. Dictation normally stops after three seconds of silence;
-pressing the shortcut again ends it early. System-reserved combinations may not
-be available.
-
-**Stream dictation into other applications** and **Allow typing into terminals**
-are together under Settings → Shortcuts & delivery. Both default to on in the
-current unreleased source; existing explicit off settings remain off until changed. Use the global shortcut
-with the destination focused, or click the microphone and then click an external
-text field. The app need not be foreground or restored to deliver text.
-
-Stable words are streamed by a host worker; tentative text stays in Arxell.
-Delivery binds one target, stops on failed focus/cursor/text checks, never retries
-ambiguous inserts, and never automatically submits. Press Enter yourself.
-
-Wayland uses desktop portals for global shortcuts and keyboard access (including
-Electron/browser editors without direct editable-text support);
-approve the relevant system dialogs. macOS requires Accessibility permission.
-Windows password/elevated targets are refused. Terminals cannot expose secure
-prompt or input-mode guarantees: use only the intended input area. No clipboard
-is used. See **[Desktop delivery and release gates](docs/DESKTOP-DELIVERY.md)**.
-
-After rebuilding, **quit all old instances** before opening the new executable;
-a running old process does not pick up a replaced binary. This build is identified
-in the Settings footer. Released v0.1.1 uses `shortcut-recorder-1`; the current
-test candidate 0.1.2-rc.3 uses `layout-setup-3`, with a 900px settings cap and
-slim outstanding-access banner. Its delivery changes are not yet verified
-microphone-to-Opencode. See [current setup/layout evidence](docs/LAYOUT-SETUP-3.md)
-and [the original delivery test](docs/DELIVERY-TEST-1.md). Portal consent now waits
-without Arxell's old two-minute approval deadline. No replacement installer has
-been released from this working tree.
-
-Production direction: [simplification review](docs/SIMPLIFICATION-REVIEW.md),
-[stricter-than-necessary constraints](docs/STRICTER-THAN-NECESSARY.md), and
-[production cleanup plan](docs/PRODUCTION-CLEANUP.md).
-
-## Tests and smoke examples
+## Automated checks
 
 ```bash
 ./dev-build.sh test
-./dev-build.sh example smoke -- <model.gguf> <16k-mono.wav>
-./dev-build.sh example stream_smoke -- <model.gguf> <16k-mono.wav> 320
-./dev-build.sh example cue_smoke -- <model.gguf> <cue-fixture.wav> 320
-./dev-build.sh example cue_fixture -- <model.gguf> <cue-fixture.wav> 320
-./dev-build.sh example mic_smoke          # opens the default input device
-./dev-build.sh example replay -- ../tests/fixtures/jfk.wav gpu realtime startup
-node --test tests/shortcut.test.mjs       # recorder key conversion
-/usr/bin/python3 tests/ui-shortcuts.py    # recorder interaction/recovery, mock backend
-/usr/bin/python3 tests/ui-history.py      # GTK/WebKit integration, mock backend
-/usr/bin/python3 tests/usability-probes.py # observational UX probes, no real input/files
-/usr/bin/python3 tests/desktop-field.py   # isolated real GTK field, no global keys
-/usr/bin/python3 tests/desktop-electron.py # real AT-SPI; renderer input seam, NOT native keys
+./dev-build.sh lint
+PATH="$HOME/.cargo/bin:$PATH" cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+node --test tests/*.test.mjs
+/usr/bin/python3 scripts/test-ui.py
 ```
 
-`smoke` checks batch transcription. `stream_smoke` checks committed-text
-immutability and final/committed divergence. `cue_smoke` prints committed
-updates. `cue_fixture` runs the VAD-to-text segmenter plus cue resolver; it is
-the S1 cue-isolation check. Synthetic fixtures live in
-`tests/fixtures/`.
+The UI runner requires system Python GTK3/WebKit2 4.1 bindings and `broadwayd`.
+It uses temporary storage, an isolated display, and mock native IPC: no
+microphone, real model download, OS consent, or keyboard input. Its recovery
+checks cover continuous updates, live WebView reload, interrupted-session
+restoration, atomic transaction rollback, failed-write retry, and download
+snapshot/cancel/retry/verify/load/ready presentation.
 
-## Usability review
+Native destination fixtures in `tests/desktop-field.py` and
+`tests/desktop-electron.py` are separate, explicitly isolated tests. Ordinary
+Rust tests leave desktop-dependent input tests ignored. Do not run those
+fixtures against personal applications or interpret mock UI checks as native
+keyboard evidence.
 
-**[Real-world usability review](docs/USABILITY-REVIEW.md)** is the prioritized,
-one-issue-at-a-time backlog from the end-to-end workflow review. It distinguishes
-reproduced problems, source-confirmed gaps, risks needing hardware validation,
-and optional product decisions. The shortcut recorder is implemented; the
-remaining findings are not silently treated as fixed.
+The end-to-end Wayland test exercises real GNOME shortcut authorization and
+activation, audio capture through a private PipeWire source, production
+recognition, the Arxell WebView transcript, and real keyboard delivery to a
+GTK4/VTE terminal (or Ptyxis with `--terminal ptyxis`) with no shell attached.
+It checks that text reaches the terminal while dictation is still active and
+compares the final PTY bytes to
+Arxell's transcript. The cases include releasing either key first with
+`Ctrl+Space`, a second modified shortcut, and holding Ctrl down after the
+shortcut releases. A missing shortcut-release event alone must not block
+EIS delivery; a held modifier must not send any keys.
 
-## Current limits
+```bash
+./dev-build.sh build
+/usr/bin/python3 tests/wayland-terminal-e2e.py
+```
 
-- Microphone capture via cpal and Earshot VAD are implemented. Recorded-audio
-  checks do not establish end-to-end human microphone latency.
-- The live loop auto-stops on a matching cue after the confirmation pause. This
-  is unit-tested with synthetic frames, not yet with human speech.
-- Cross-app streaming does not automatically submit or erase already delivered
-  text. Unverifiable fields retain the transcript in Arxell.
-- Native Windows/macOS adapters are implemented and type-checked; real app,
-  permission and microphone testing on those platforms remains required.
-- Linux Wayland terminal typing and global shortcuts require compositor consent;
-  permission-dependent end-to-end tests remain a release gate.
-- Focus/input-mode races and uneven accessibility support prevent a universal
-  "works in every app" guarantee. See the desktop delivery document.
-- S3 technical-corpus accuracy has not been measured.
+This opt-in test needs GNOME Shell with headless support, the GNOME portal and
+shortcut provider, `dbus-daemon`, AT-SPI, PipeWire with its ALSA plugin,
+WirePlumber, Python D-Bus bindings, and GTK4/VTE 3.91 typelibs (or Ptyxis,
+which doesn't need the typelibs). Use `--dbus-daemon` or `--vte-typelib-dir`
+for tools outside standard paths, and
+`--case` to run a single scenario. No permission is granted and no input is
+sent on your real desktop. Use `--help` for the app/model/backend options.
 
-## Documentation
+For recorded-audio engine checks, `src-tauri/examples/` contains batch and
+streaming smoke tools. These do not establish microphone latency or the full
+installed user workflow.
 
-All docs live in `docs/`.
+## Source layout
 
-- `docs/IMPLEMENTATION-PLAN.md` — remaining work in five phases and acceptance gates.
-- `docs/API.md` — local transcription API protocol and limits.
-- `docs/build-plan.md` — build and milestones.
-- `docs/VOICE-TEST.md` — first live voice-test checklist.
-- `docs/review/recommendation.md` — foundation, model and next tests.
-- `docs/review/architecture.md` — boundaries, state machine, cue contract.
-- `docs/review/runtime-results.md` — what has actually run.
-- `docs/review/decision-log.md` — settled decisions and open gates.
+- `src-tauri/src/`: capture, recognition, model storage, settings, IPC/API,
+  setup, shortcuts, and delivery; OS adapters are in `platform/`.
+- `ui/`: interface, history/recovery, shortcut recorder, and setup presentation.
+- `tests/`: unit and isolated GUI/native fixtures.
+- `scripts/`: packaging and isolated test helpers.
+- `docs/PRODUCTION-READINESS.md`: authoritative backlog, not completed acceptance.
+
+Do not remove the local API or spoken controls just because a historical review
+proposed it; those remain explicit product-scope decisions.

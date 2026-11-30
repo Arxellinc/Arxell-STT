@@ -25,6 +25,14 @@ const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 
+// AT-SPI state bits in the first word returned by Accessible.GetState.
+const DEFUNCT: u32 = 1 << 6;
+const EDITABLE_STATE: u32 = 1 << 7;
+const ENABLED: u32 = 1 << 8;
+const FOCUSED: u32 = 1 << 12;
+const SENSITIVE: u32 = 1 << 24;
+const SHOWING: u32 = 1 << 25;
+
 pub struct Destination {
     connection: Connection,
     object: Object,
@@ -58,6 +66,20 @@ fn safe_role(role: &str) -> bool {
     !role.contains("password") && !role.contains("unknown")
 }
 
+fn has_input_focus(states: &[u32], terminal_role: bool) -> bool {
+    let state = states.first().copied().unwrap_or_default();
+    // GTK4/VTE (e.g. Ptyxis) exposes a focused, sensitive, showing terminal
+    // without Enabled or Editable. Its accessible text is the screen's
+    // read-only output, not the PTY input. Only the terminal role takes this
+    // path; an ordinary text field still needs Enabled and Editable.
+    state & (FOCUSED | SENSITIVE | DEFUNCT) == FOCUSED | SENSITIVE
+        && if terminal_role {
+            state & (ENABLED | SHOWING) != 0
+        } else {
+            state & (ENABLED | EDITABLE_STATE) == ENABLED | EDITABLE_STATE
+        }
+}
+
 fn writable(
     connection: &Connection,
     object: &Object,
@@ -71,9 +93,7 @@ fn writable(
         .call("GetRoleName", &())
         .map_err(|e| e.to_string())?;
     let mut terminal = role == "terminal";
-    // AT-SPI states: Editable=7, Enabled=8, Focused=12, Sensitive=24.
-    let required = (1 << 8) | (1 << 12) | (1 << 24) | if terminal { 0 } else { 1 << 7 };
-    if state.first().copied().unwrap_or(0) & required != required {
+    if !has_input_focus(&state, terminal) {
         return Err("Destination is no longer focused and writable.".into());
     }
     let interfaces: Vec<String> = accessible
@@ -171,6 +191,12 @@ impl Destination {
                 .map_err(|e| e.to_string())?,
         );
         let mut queue = VecDeque::from([root]);
+        // Focus events are a discovery hint, never authorization: the same
+        // writable/ancestry/owner/text checks below still run on the candidate.
+        if let Some(object) = focus::current() {
+            crate::app::trace(format_args!("desktop discovery=cached_focus_candidate"));
+            queue.push_front(object);
+        }
         let mut seen = HashSet::new();
         let mut last_refusal = None;
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -191,7 +217,7 @@ impl Destination {
             {
                 continue; // Do not search every widget in inactive applications.
             }
-            if state.first().is_some_and(|s| s & (1 << 12) != 0) {
+            if state.first().is_some_and(|s| s & FOCUSED != 0) {
                 let terminal = match writable(&connection, &object, allow_terminal) {
                     Ok(terminal) => terminal,
                     Err(error) => {
@@ -315,7 +341,7 @@ impl Destination {
             }
         }
         Err(last_refusal.unwrap_or_else(|| {
-            "No focused editable field was exposed by the destination. Enable accessibility/keyboard access in Arxell Settings; restart the destination app if it was opened before accessibility was enabled. Transcript retained in Arxell.".into()
+            "No focused editable field or supported terminal was exposed by the destination.".into()
         }))
     }
 
@@ -323,11 +349,21 @@ impl Destination {
         self.keyboard_input
     }
 
+    pub fn keyboard_blocked(&self) -> Option<bool> {
+        self.keyboard
+            .as_ref()
+            .and_then(|keyboard| keyboard.keyboard_blocked())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.check()
     }
 
     fn check(&self) -> Result<(), String> {
+        self.check_expected(&self.expected, self.caret)
+    }
+
+    fn check_expected(&self, expected: &str, expected_caret: i32) -> Result<(), String> {
         if self.failed {
             return Err("Destination delivery has already stopped.".into());
         }
@@ -351,36 +387,50 @@ impl Destination {
         let count: i32 = text
             .get_property("CharacterCount")
             .map_err(|e| e.to_string())?;
-        if count < 0 || count as usize != self.expected.chars().count() || count > 262_144 {
+        if count < 0 || count as usize != expected.chars().count() || count > 262_144 {
             return Err("Destination was edited; delivery stopped.".into());
         }
         let actual: String = text
             .call("GetText", &(0i32, -1i32))
             .map_err(|e| e.to_string())?;
-        if actual != self.expected || caret != self.caret {
+        if actual != expected || caret != expected_caret {
             return Err("Destination text or cursor changed; delivery stopped.".into());
         }
         Ok(())
     }
 
     fn type_text(&self, value: &str, cancel: &AtomicBool) -> Result<(), String> {
+        let value = crate::desktop::keyboard_text(value);
         // XTest delivers to whatever window the X server has focused; verify
         // that focus still belongs to the captured process before the chunk.
         if self.keyboard.is_none() {
             super::x11_type::verify_focus(self.pid)?;
+            super::x11_type::preflight_text(&value, !self.terminal)?;
+        } else if let Some(keyboard) = &self.keyboard {
+            keyboard.preflight_text(&value)?;
         }
-        for c in crate::desktop::keyboard_text(value).chars() {
+        let mut expected = self.expected.clone();
+        let mut caret = self.caret;
+        for c in value.chars() {
             if cancel.load(Ordering::Acquire) {
                 return Err("Dictation cancelled; already typed text was not erased.".into());
             }
             // The full ancestry/cursor check ran at the chunk boundary.
             // Recheck the exact focused node before every key without
             // traversing the entire accessibility tree per character.
-            let states: Vec<u32> = proxy(&self.connection, &self.object, ACCESSIBLE)?
+            let accessible = proxy(&self.connection, &self.object, ACCESSIBLE)?;
+            let states: Vec<u32> = accessible
                 .call("GetState", &())
                 .map_err(|e| e.to_string())?;
-            let required = (1 << 8) | (1 << 12) | (1 << 24);
-            if states.first().copied().unwrap_or(0) & required != required {
+            // A text field nested in a terminal still has to pass the ordinary
+            // editable-field check. Apply the exception only to the terminal itself.
+            let focused = has_input_focus(&states, false)
+                || (self.terminal
+                    && has_input_focus(&states, true)
+                    && accessible
+                        .call::<_, _, String>("GetRoleName", &())
+                        .is_ok_and(|role| role == "terminal"));
+            if !focused {
                 return Err("Destination focus changed during typing.".into());
             }
             #[cfg(test)]
@@ -393,7 +443,36 @@ impl Destination {
             } else {
                 // Replaces the former consent-free AT-SPI DeviceEventController
                 // transport, which native testing showed delivers nothing.
-                super::x11_type::type_character(c)?;
+                if super::modifiers_down() {
+                    return Err("Keyboard modifiers changed during X11 typing.".into());
+                }
+                if self.terminal {
+                    super::x11_type::type_character(c)?;
+                } else {
+                    let position = expected
+                        .char_indices()
+                        .nth(caret as usize)
+                        .map_or(expected.len(), |(index, _)| index);
+                    expected.insert(position, c);
+                    caret += 1;
+                    super::x11_type::type_character_confirmed(c, || {
+                        let deadline = Instant::now() + Duration::from_millis(300);
+                        loop {
+                            if cancel.load(Ordering::Acquire) {
+                                return Err(
+                                    "Dictation cancelled; already typed text was retained.".into(),
+                                );
+                            }
+                            if self.check_expected(&expected, caret).is_ok() {
+                                return Ok(());
+                            }
+                            if Instant::now() >= deadline {
+                                return Err("X11 Unicode insertion was not acknowledged; mapping restored without replay.".into());
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    })?;
+                }
             }
         }
         Ok(())
@@ -616,6 +695,16 @@ mod tests {
             target.keyboard_input && !target.terminal && target.keyboard.is_none(),
             "expected a Text-only X11 editor served by the XTest transport"
         );
+        let _caps = if std::env::var_os("ARXELL_DESKTOP_TEST_CAPS_LOCK").is_some() {
+            Some(
+                super::super::x11_type::FixtureCapsLock::enable()
+                    .expect("private fixture CapsLock"),
+            )
+        } else {
+            None
+        };
+        let original_map =
+            super::super::x11_type::fixture_mapping().expect("original fixture keymap");
         let cancel = AtomicBool::new(false);
         target
             .insert("Héllo 世界", &cancel)
@@ -624,6 +713,23 @@ mod tests {
             .insert(" + streaming", &cancel)
             .expect("real XTest incremental insert");
         target.validate().expect("acknowledged field and caret");
+        assert_eq!(
+            original_map,
+            super::super::x11_type::fixture_mapping().unwrap(),
+            "temporary Unicode mappings must be restored after acknowledgement"
+        );
+        if std::env::var_os("ARXELL_DESKTOP_TEST_REMAP_ACK_LOSS").is_some() {
+            let error = super::super::x11_type::type_character_confirmed('世', || {
+                Err("isolated fixture lost acknowledgement".into())
+            })
+            .unwrap_err();
+            assert!(error.contains("lost acknowledgement"));
+            assert_eq!(
+                original_map,
+                super::super::x11_type::fixture_mapping().unwrap(),
+                "mapping must also be restored on error"
+            );
+        }
         std::fs::write(&stage, "typed").unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::fs::read_to_string(&stage).unwrap_or_default() != "focus-changed" {
@@ -634,6 +740,38 @@ mod tests {
         let result =
             std::fs::read_to_string(stage.with_extension("result")).expect("fixture result");
         assert!(result.contains("Héllo 世界 + streaming"), "{result}");
+    }
+
+    #[test]
+    #[ignore = "Requires a focused native Wayland terminal (e.g. Ptyxis); reads accessibility metadata only"]
+    fn focused_wayland_terminal_reaches_keyboard_permission_check() {
+        assert!(super::super::portal::wayland());
+        assert!(!super::super::portal::keyboard_ready());
+        let error = Destination::capture(true)
+            .err()
+            .expect("terminal delivery must still require explicit keyboard access");
+        assert!(
+            error.starts_with("Grant keyboard access in Settings"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn gtk4_terminal_focus_without_enabled_is_not_an_editable_field() {
+        // Ptyxis: Focusable, Focused, MultiLine, Sensitive, Showing, Visible;
+        // the second word contains ReadOnly (its screen contents).
+        let ptyxis = FOCUSED | SENSITIVE | SHOWING | (1 << 11) | (1 << 17) | (1 << 30);
+        assert!(has_input_focus(&[ptyxis, 1 << 10], true));
+        assert!(!has_input_focus(&[ptyxis, 1 << 10], false));
+        for bit in [FOCUSED, SENSITIVE, SHOWING] {
+            assert!(!has_input_focus(&[ptyxis & !bit], true));
+        }
+        assert!(!has_input_focus(&[ptyxis | DEFUNCT], true));
+        assert!(has_input_focus(&[FOCUSED | SENSITIVE | ENABLED], true));
+        assert!(has_input_focus(
+            &[FOCUSED | SENSITIVE | ENABLED | EDITABLE_STATE],
+            false
+        ));
     }
 
     #[test]

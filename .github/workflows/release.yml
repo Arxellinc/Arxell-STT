@@ -10,7 +10,36 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify release metadata and tag match
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            python3 scripts/check-release-meta.py --tag "${GITHUB_REF_NAME}"
+          else
+            python3 scripts/check-release-meta.py
+          fi
+      - name: Keep dependency boundaries lean
+        run: python3 scripts/check-lean-builds.py
+      - name: Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Run JavaScript unit tests
+        run: node --test tests/recovery.test.mjs tests/shortcut.test.mjs tests/history-store.test.mjs
+      - name: Headless & optional feature tests (no native inference)
+        run: |
+          cargo test --locked -p voice-core -p voice-daemon --no-default-features
+          cargo test --locked -p voice-core -p voice-daemon --no-default-features --features bundles,lan
+          cargo clippy --locked -p voice-core -p voice-daemon --no-default-features --features bundles,lan --all-targets -- -D warnings
+
   publish:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -24,14 +53,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: . -> target
       - name: Install Linux build dependencies (Vulkan toolchain included)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential cmake pkg-config git \
-            libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libxkbcommon-dev \
             libayatana-appindicator3-dev librsvg2-dev \
             libxdo-dev libssl-dev libasound2-dev libpipewire-0.3-dev \
             libvulkan-dev glslc glslang-tools libshaderc-dev
@@ -46,16 +75,43 @@ jobs:
           echo "C_INCLUDE_PATH=$HOME/spirv/include" >> "$GITHUB_ENV"
       - name: Install Vulkan SDK (Windows)
         if: matrix.platform == 'windows-latest'
+        uses: humbletim/install-vulkan-sdk@e7d6e7b937bde4503c7ba5c9584c9dc68f44c4b8
+        with:
+          version: 1.4.309.0
+      - name: Verify Vulkan build tools (Windows)
+        if: matrix.platform == 'windows-latest'
         shell: pwsh
         run: |
-          curl.exe -sL -o $env:TEMP\vulkan_sdk.exe https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe
-          Start-Process -Wait -FilePath "$env:TEMP\vulkan_sdk.exe" -ArgumentList '--accept-licenses','--default','--root','C:\VulkanSDK'
-          $sdk = (Get-ChildItem C:\VulkanSDK | Sort-Object Name -Descending | Select-Object -First 1).FullName
-          if (-not $sdk) { throw "Vulkan SDK installation not found under C:\VulkanSDK" }
-          Add-Content $env:GITHUB_PATH "$sdk\Bin"
-          Add-Content $env:GITHUB_ENV "VULKAN_SDK=$sdk"
+          & "$env:VULKAN_SDK\Bin\glslc.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "glslc failed" }
+          if (-not (Test-Path "$env:VULKAN_SDK\Lib\vulkan-1.lib")) { throw "Vulkan loader import library missing" }
+      - name: Install pinned SPIRV headers (Windows)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $source = "$env:RUNNER_TEMP\spirv-headers"
+          $prefix = "$env:RUNNER_TEMP\spirv-prefix"
+          git init $source
+          git -C $source fetch --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git 6efe5ae6b7c6ad29da3f2cc3f164b9c3d72b78b1
+          if ($LASTEXITCODE -ne 0) { throw "SPIRV headers fetch failed" }
+          git -C $source checkout --detach FETCH_HEAD
+          cmake -S $source -B "$source\build" "-DCMAKE_INSTALL_PREFIX=$prefix"
+          if ($LASTEXITCODE -ne 0) { throw "SPIRV headers configure failed" }
+          cmake --build "$source\build" --target install --config Release
+          if ($LASTEXITCODE -ne 0) { throw "SPIRV headers installation failed" }
+          "CMAKE_PREFIX_PATH=$prefix" >> $env:GITHUB_ENV
       - name: Install frontend tooling
         run: npm ci
+      - name: Run platform tests and lint
+        working-directory: src-tauri
+        run: |
+          cargo test --workspace --locked
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Pre-build Linux release binary and derive .deb runtime dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          npx --no-install tauri build --no-bundle --ci
+          python3 scripts/deb-depends.py target/release/arxell-speak target/linux-package.json
       - name: Build and attach release assets
         uses: tauri-apps/tauri-action@v0
         env:
@@ -65,3 +121,4 @@ jobs:
           releaseName: "Arxell Speak ${{ github.ref_name }}"
           releaseDraft: true
           prerelease: false
+          args: ${{ matrix.platform == 'ubuntu-22.04' && '--config target/linux-package.json' || '' }}

@@ -53,7 +53,7 @@ app.whenReady().then(async()=>{
     if(!w.isFocused()||!(await w.webContents.executeJavaScript('document.activeElement.id==="one"')))throw Error('Fixture lost focus; input refused');
     await w.webContents.insertText(c);fs.writeFileSync(input+'.ack','ok');
    }
-   if(state==='typed'){
+    if(state==='typed'||state==='capture-failure'){
     fs.writeFileSync(stage+'.result',JSON.stringify(await w.webContents.executeJavaScript('[document.getElementById("one").value,document.getElementById("two").value,window.__keys||[]]')));    await w.webContents.executeJavaScript('document.getElementById("two").focus()');fs.writeFileSync(stage,'focus-changed');
    }
   }catch(e){fs.writeFileSync(stage+'.error',String(e));}finally{busy=false;}
@@ -104,18 +104,38 @@ with tempfile.TemporaryDirectory(prefix='electron-field-', dir=ROOT / '.local') 
                 fixture = subprocess.Popen([str(executable), '--no-sandbox', '--disable-background-networking', '--ozone-platform=' + ('wayland' if os.environ.get('WAYLAND_DISPLAY') else 'x11')], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             result = native.wait(timeout=30)
             if result:
+                stage.write_text('capture-failure')
+                deadline = time.monotonic() + 2
+                while not pathlib.Path(str(stage) + '.result').exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
                 print((directory / 'electron.log').read_text()[-2000:])
                 keys = pathlib.Path(str(stage) + '.keys')
                 print('renderer key events:', keys.read_text() if keys.exists() else 'NONE reached the renderer')
                 if pathlib.Path(str(stage) + '.error').exists():
                     print(pathlib.Path(str(stage) + '.error').read_text())
+                snapshot = pathlib.Path(str(stage) + '.result')
+                if snapshot.exists():
+                    print('isolated fixture snapshot:', snapshot.read_text())
                 raise SystemExit(result)
             import json
             values = json.loads(pathlib.Path(str(stage) + '.result').read_text())
-            assert values[0:2] == ['Héllo 世界 + streaming', ''], values
+            expected = ['Héllo 世界 + streaming']
+            if os.environ.get('ARXELL_DESKTOP_TEST_REMAP_ACK_LOSS'):
+                # An intentionally unacknowledged final key may or may not have
+                # reached the field. It must never be replayed or duplicated.
+                expected.append(expected[0] + '世')
+            assert values[0] in expected and values[1] == '', values
             print('renderer key events:', values[2] if len(values) > 2 else 'n/a')
             print('PASS: ' + ('REAL XTest keyboard injection into an isolated X11 Electron fixture' if x11_xtest else 'real Electron Text-only discovery, Unicode streaming acknowledgements and focus refusal; renderer seam, NOT native keyboard validation'))
         finally:
+            artifacts = os.environ.get('ARXELL_FIXTURE_ARTIFACTS')
+            if artifacts and native.poll() not in (None, 0):
+                destination = pathlib.Path(artifacts)
+                destination.mkdir(parents=True, exist_ok=True)
+                for name in ('electron.log', 'stage', 'stage.keys', 'stage.error', 'stage.result'):
+                    path = directory / name
+                    if path.is_file():
+                        shutil.copy2(path, destination / name)
             if native.poll() is None:
                 native.terminate()
                 native.wait(timeout=5)

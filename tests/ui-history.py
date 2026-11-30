@@ -86,9 +86,9 @@ SCRIPT = r"""
   check($('#history-panel').hidden, 'history toggle hides panel');
   $('#history-toggle').click();
   check(!$('#history-panel').hidden, 'history toggle restores panel');
-  // Exercise IndexedDB retention and paging independently of the mock recognizer.
+  // Exercise host retention and paging independently of the mock recognizer.
   const store = await import('/history.js');
-  for (let i = 0; i < 110; ++i) await store.archiveTranscript({text:`Historical entry ${i} ` + 'long text '.repeat(30), date:new Date().toISOString()}, 0);
+  window.testSeedHistory(Array.from({length:110}, (_, i) => ({text:`Historical entry ${i} ` + 'long text '.repeat(30), date:new Date().toISOString()})));
   await store.saveDraft({text:'Restored current draft', date:stamp});
   $('#history-more').hidden = false;
   $('#history-more').click();

@@ -1,7 +1,10 @@
 //! UI Automation focus/password checks plus Unicode SendInput. No clipboard,
 //! virtual Enter, focus stealing, or elevation bypass. Requires Windows testing.
+use crate::desktop::{WindowsFieldSnapshot, keyboard_text};
 use std::{
+    marker::PhantomData,
     mem::size_of,
+    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -30,16 +33,20 @@ use windows::{
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-struct Apartment;
+// COM initialization belongs to the OS thread that performed it. In
+// particular, a Destination must not move its apartment guard to another thread.
+struct Apartment(PhantomData<Rc<()>>);
 impl Apartment {
     fn open() -> Result<Self, String> {
-        // SAFETY: the dedicated delivery thread owns and balances this COM apartment.
+        // SAFETY: setup and delivery each own a dedicated MTA thread. Only a
+        // successful initialization (including S_FALSE) creates a guard; never
+        // uninitialize an apartment belonging to CPAL or another library.
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED)
                 .ok()
                 .map_err(error)?;
         }
-        Ok(Self)
+        Ok(Self(PhantomData))
     }
 }
 impl Drop for Apartment {
@@ -63,10 +70,8 @@ pub struct Destination {
     element: IUIAutomationElement,
     window: HWND,
     pid: u32,
-    terminal: bool,
-    value: Option<IUIAutomationValuePattern>,
-    expected: Option<String>,
-    selection: Option<IUIAutomationTextRange>,
+    // Terminals use guarded keyboard delivery without UIA acknowledgement.
+    field: Option<(Field, WindowsFieldSnapshot)>,
     failed: bool,
     _apartment: Apartment,
 }
@@ -106,30 +111,67 @@ fn process(pid: u32) -> Result<String, String> {
             .to_ascii_lowercase())
     }
 }
-fn selection(element: &IUIAutomationElement) -> Result<Option<IUIAutomationTextRange>, String> {
-    unsafe {
-        let Ok(pattern) =
-            element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-        else {
-            return Ok(None);
-        };
-        let ranges = pattern.GetSelection().map_err(error)?;
-        if ranges.Length().map_err(error)? != 1 {
-            return Err("Clear the destination selection before dictating.".into());
+enum Field {
+    Text(IUIAutomationTextPattern),
+    Value(IUIAutomationValuePattern),
+}
+impl Field {
+    fn snapshot(&self) -> Result<Option<WindowsFieldSnapshot>, String> {
+        self.read_snapshot()
+            .map_err(|e| format!("Could not verify the destination's text or caret: {e}"))
+    }
+
+    fn read_snapshot(&self) -> Result<Option<WindowsFieldSnapshot>, String> {
+        unsafe {
+            match self {
+                Self::Text(pattern) => {
+                    let ranges = pattern.GetSelection().map_err(error)?;
+                    match ranges.Length().map_err(error)? {
+                        0 => return Ok(None),
+                        1 => {}
+                        _ => return Err("Destination must have a single text caret.".into()),
+                    }
+                    let selection = ranges.GetElement(0).map_err(error)?;
+                    if selection
+                        .CompareEndpoints(
+                            TextPatternRangeEndpoint_Start,
+                            &selection,
+                            TextPatternRangeEndpoint_End,
+                        )
+                        .map_err(error)?
+                        != 0
+                    {
+                        return Err("Clear the destination selection before dictating.".into());
+                    }
+                    // Read the document and its prefix up to the caret in the
+                    // same text model. UIA's character units are provider-
+                    // defined, so derive a UTF-8 boundary from the prefix.
+                    let range = pattern.DocumentRange().map_err(error)?;
+                    let text =
+                        String::try_from(range.GetText(-1).map_err(error)?).map_err(error)?;
+                    range
+                        .MoveEndpointByRange(
+                            TextPatternRangeEndpoint_End,
+                            &selection,
+                            TextPatternRangeEndpoint_Start,
+                        )
+                        .map_err(error)?;
+                    let prefix =
+                        String::try_from(range.GetText(-1).map_err(error)?).map_err(error)?;
+                    // The field may change between calls. Never accept a
+                    // snapshot with evidence that the two reads disagreed.
+                    Ok(text.starts_with(&prefix).then_some(WindowsFieldSnapshot {
+                        text,
+                        caret: Some(prefix.len()),
+                    }))
+                }
+                Self::Value(pattern) => Ok(Some(WindowsFieldSnapshot {
+                    text: String::try_from(pattern.CurrentValue().map_err(error)?)
+                        .map_err(error)?,
+                    caret: None,
+                })),
+            }
         }
-        let range = ranges.GetElement(0).map_err(error)?;
-        if range
-            .CompareEndpoints(
-                TextPatternRangeEndpoint_Start,
-                &range,
-                TextPatternRangeEndpoint_End,
-            )
-            .map_err(error)?
-            != 0
-        {
-            return Err("Clear the destination selection before dictating.".into());
-        }
-        Ok(Some(range))
     }
 }
 impl Destination {
@@ -185,87 +227,88 @@ impl Destination {
             if terminal && !allow_terminal {
                 return Err("Enable terminal typing in Settings first.".into());
             }
-            let value = element
-                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                .ok();
-            let editable = value
-                .as_ref()
-                .is_some_and(|v| v.CurrentIsReadOnly().is_ok_and(|b| !b.as_bool()));
-            let text_edit = element
-                .GetCurrentPatternAs::<IUIAutomationTextEditPattern>(UIA_TextEditPatternId)
-                .is_ok();
-            if !terminal && !editable && !text_edit {
-                return Err(
-                    "The focused control does not expose a writable UI Automation text field."
-                        .into(),
-                );
-            }
-            let expected = if terminal {
+            let field = if terminal {
                 None
             } else {
-                value
-                    .as_ref()
-                    .map(|v| v.CurrentValue().map(|v| v.to_string()).map_err(error))
-                    .transpose()?
+                let value = element
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .ok();
+                let editable = if let Some(value) = &value {
+                    !value.CurrentIsReadOnly().map_err(error)?.as_bool()
+                } else {
+                    element
+                        .GetCurrentPatternAs::<IUIAutomationTextEditPattern>(UIA_TextEditPatternId)
+                        .is_ok()
+                };
+                if !editable {
+                    return Err(
+                        "The focused control does not expose a writable UI Automation text field."
+                            .into(),
+                    );
+                }
+                let field = if let Ok(pattern) =
+                    element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                {
+                    Field::Text(pattern)
+                } else {
+                    Field::Value(value.ok_or("The destination text cannot be verified.")?)
+                };
+                let expected = field
+                    .snapshot()?
+                    .ok_or("Destination text or cursor could not be verified.")?;
+                Some((field, expected))
             };
-            let selection = if terminal { None } else { selection(&element)? };
             Ok(Self {
                 automation,
                 element,
                 window,
                 pid,
-                terminal,
-                value,
-                expected,
-                selection,
+                field,
                 failed: false,
                 _apartment: apartment,
             })
         }
     }
     pub fn validate(&self) -> Result<(), String> {
-        self.check()
+        self.check_focus()?;
+        if let Some((field, expected)) = &self.field {
+            let current = field
+                .snapshot()?
+                .ok_or("Destination text or cursor could not be verified.")?;
+            expected.validate(&current)?;
+        }
+        Ok(())
     }
 
-    fn check(&self) -> Result<(), String> {
+    fn check_focus(&self) -> Result<(), String> {
         unsafe {
             if self.failed || GetForegroundWindow() != self.window {
                 return Err("Foreground application changed.".into());
             }
-            let focused = self.automation.GetFocusedElement().map_err(error)?;
-            if !self
-                .automation
-                .CompareElements(&self.element, &focused)
-                .map_err(error)?
-                .as_bool()
+            let focused = self.focused_element()?;
+            if !self.matches_element(&focused)?
                 || focused.CurrentProcessId().map_err(error)? as u32 != self.pid
                 || focused.CurrentIsPassword().map_err(error)?.as_bool()
                 || !focused.CurrentHasKeyboardFocus().map_err(error)?.as_bool()
+                || !focused.CurrentIsEnabled().map_err(error)?.as_bool()
+                || GetForegroundWindow() != self.window
             {
-                return Err("Destination focus changed or became secure.".into());
-            }
-            if !self.terminal {
-                if let (Some(value), Some(expected)) = (&self.value, &self.expected)
-                    && !value
-                        .CurrentValue()
-                        .map_err(error)?
-                        .iter()
-                        .copied()
-                        .eq(expected.encode_utf16())
-                {
-                    return Err("Destination was edited outside dictation.".into());
-                }
-                if let Some(previous) = &self.selection {
-                    let current =
-                        selection(&focused)?.ok_or("Destination cursor is unavailable")?;
-                    if !previous.Compare(&current).map_err(error)?.as_bool() {
-                        return Err("Destination cursor moved.".into());
-                    }
-                }
+                return Err("Destination focus changed or became secure or disabled.".into());
             }
             Ok(())
         }
     }
+    fn focused_element(&self) -> Result<IUIAutomationElement, String> {
+        unsafe { self.automation.GetFocusedElement() }
+            .map_err(|e| format!("Windows UI Automation could not read keyboard focus: {e}"))
+    }
+
+    fn matches_element(&self, focused: &IUIAutomationElement) -> Result<bool, String> {
+        unsafe { self.automation.CompareElements(&self.element, focused) }
+            .map(|matched| matched.as_bool())
+            .map_err(|e| format!("Windows UI Automation could not verify the bound field: {e}"))
+    }
+
     pub fn insert(&mut self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
         let result = self.insert_inner(text, cancel);
         if result.is_err() {
@@ -274,26 +317,22 @@ impl Destination {
         result
     }
     fn insert_inner(&mut self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
-        self.check()?;
-        let text = crate::desktop::keyboard_text(text);
+        self.validate()?;
+        let text = keyboard_text(text);
+        if text.is_empty() {
+            return Ok(());
+        }
         for c in text.chars() {
             if cancel.load(Ordering::Acquire) {
                 return Err("Dictation cancelled. Already typed text was retained.".into());
             }
             // Revalidate focus for every character. Keep surrogate pairs together.
             unsafe {
-                if modifiers_down()
-                    || GetForegroundWindow() != self.window
-                    || !self
-                        .automation
-                        .CompareElements(
-                            &self.element,
-                            &self.automation.GetFocusedElement().map_err(error)?,
-                        )
-                        .map_err(error)?
-                        .as_bool()
-                {
-                    return Err("Focus or keyboard modifiers changed.".into());
+                if GetForegroundWindow() != self.window {
+                    return Err("The foreground application changed while typing.".into());
+                }
+                if !self.matches_element(&self.focused_element()?)? {
+                    return Err("Focus moved away from the bound text field while typing.".into());
                 }
                 let mut utf16 = [0u16; 2];
                 let mut inputs = Vec::new();
@@ -311,6 +350,17 @@ impl Destination {
                         });
                     }
                 }
+                // The UIA call above can take time; recheck immediately
+                // before sending anything to the foreground input queue.
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Dictation cancelled. Already typed text was retained.".into());
+                }
+                if GetForegroundWindow() != self.window {
+                    return Err("The foreground application changed while typing.".into());
+                }
+                if modifiers_down() {
+                    return Err("A keyboard modifier was pressed while typing.".into());
+                }
                 let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
                 if sent != inputs.len() as u32 {
                     // Release any potentially pressed packet key. Do not replay text.
@@ -324,26 +374,20 @@ impl Destination {
                 }
             }
         }
-        if !self.terminal {
-            if let (Some(value), Some(before)) = (&self.value, &self.expected) {
-                let deadline = std::time::Instant::now() + Duration::from_millis(500);
-                loop {
-                    let after = unsafe { value.CurrentValue().map_err(error)?.to_string() };
-                    if crate::desktop::is_insertion(before, &after, &text) {
-                        self.expected = Some(after);
-                        break;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(
-                            "Typed text could not be acknowledged. No retry will be sent.".into(),
-                        );
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+        if let Some((field, before)) = &self.field {
+            // SendInput queues events; the provider can publish the value
+            // before the caret advances. Poll observations only, never resend.
+            let after = before.await_acknowledgement(&text, Duration::from_millis(500), || {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Dictation cancelled. Already typed text was retained.".into());
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis(30));
+                self.check_focus()?;
+                field.snapshot()
+            })?;
+            self.check_focus()?;
+            if let Some((_, expected)) = &mut self.field {
+                *expected = after;
             }
-            self.selection = selection(&self.element)?;
         }
         Ok(())
     }
@@ -359,10 +403,149 @@ pub fn status() -> super::DesktopStatus {
     super::DesktopStatus { supported: true, keyboard_ready: true, permission_required: false, platform: "Windows", message: "UI Automation + Unicode input. Password and elevated fields are refused. Windows hardware verification is still required.".into() }
 }
 pub fn prepare() -> Result<(), String> {
+    // A runtime blocking-pool thread may already be STA: CPAL's WASAPI backend
+    // keeps COM initialized in thread-local storage until that thread exits.
+    // Do not change its mode or undo its initialization. Run the entire UIA
+    // probe on a fresh OS thread instead; only its plain Result crosses back.
+    std::thread::Builder::new()
+        .name("windows-uia-setup".into())
+        .spawn(verify_automation)
+        .map_err(|e| format!("Could not start the Windows input setup thread: {e}"))?
+        .join()
+        .map_err(|_| "Windows input setup thread panicked.".to_string())?
+}
+
+fn verify_automation() -> Result<(), String> {
     let _apartment = Apartment::open()?;
-    // Verify the accessibility client can actually be initialized. This does
-    // not claim every destination supports UIA or authorize elevated targets.
-    let _: IUIAutomation2 =
+    // The UIA interface is released before the apartment guard on this same
+    // thread. No focus inspection, keyboard input or elevation is performed.
+    let _automation: IUIAutomation2 =
         unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }.map_err(error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{
+        APTTYPE, APTTYPE_MAINSTA, APTTYPE_MTA, APTTYPE_STA, APTTYPEQUALIFIER,
+        COINIT_APARTMENTTHREADED, CoGetApartmentType,
+    };
+
+    struct Sta;
+    impl Sta {
+        fn open() -> Self {
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+            Self
+        }
+    }
+    impl Drop for Sta {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    fn apartment_type() -> APTTYPE {
+        let mut kind = APTTYPE::default();
+        let mut qualifier = APTTYPEQUALIFIER::default();
+        unsafe { CoGetApartmentType(&mut kind, &mut qualifier).unwrap() };
+        kind
+    }
+    fn assert_sta() {
+        assert!(matches!(apartment_type(), APTTYPE_STA | APTTYPE_MAINSTA));
+    }
+    fn assert_old_probe_conflicts() {
+        // This is the old setup body, not a mocked HRESULT. It must reproduce
+        // RPC_E_CHANGED_MODE on this STA thread, without disturbing its owner.
+        let error = verify_automation().unwrap_err();
+        assert!(error.contains("80010106"), "unexpected error: {error}");
+        assert_sta();
+    }
+
+    #[test]
+    fn desktop_setup_preserves_sta_and_survives_retries() {
+        std::thread::spawn(|| {
+            let _sta = Sta::open();
+            assert_old_probe_conflicts();
+            for _ in 0..3 {
+                super::super::prepare_with_parent("").unwrap();
+                assert_sta();
+            }
+            assert_old_probe_conflicts();
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn desktop_setup_after_cpal_on_reused_blocking_thread() {
+        // CPAL caches its enumerator process-wide. Isolate this regression so
+        // another audio test cannot initialize it first on a different thread.
+        const CHILD: &str = "ARXELL_TEST_COM_POOL_CHILD";
+        if std::env::var(CHILD).as_deref() != Ok("1") {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "platform::windows::tests::desktop_setup_after_cpal_on_reused_blocking_thread",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "CPAL/COM child regression failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        // Device lookup initializes CPAL's real thread-local STA; it does not
+        // record audio or request microphone permission, and no device is
+        // required. A one-thread pool deterministically reproduces setup reuse.
+        use cpal::traits::HostTrait;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .thread_keep_alive(Duration::from_secs(60))
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let microphone_thread = tokio::task::spawn_blocking(|| {
+                drop(cpal::default_host().default_input_device());
+                assert_sta();
+                std::thread::current().id()
+            })
+            .await
+            .unwrap();
+            tokio::task::spawn_blocking(move || {
+                assert_eq!(std::thread::current().id(), microphone_thread);
+                assert_old_probe_conflicts();
+                for _ in 0..3 {
+                    super::super::prepare_with_parent("").unwrap();
+                    assert_sta();
+                }
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn mta_reference_counts_are_balanced_and_caller_is_preserved() {
+        std::thread::spawn(|| {
+            let outer = Apartment::open().unwrap();
+            {
+                let _nested = Apartment::open().unwrap(); // S_FALSE also needs balancing.
+                prepare().unwrap();
+            }
+            assert_eq!(apartment_type(), APTTYPE_MTA);
+            drop(outer);
+            // Succeeds only if both of our MTA initialization references were
+            // released. This is our fresh test thread, never a foreign owner.
+            let _sta = Sta::open();
+            assert_sta();
+        })
+        .join()
+        .unwrap();
+    }
 }

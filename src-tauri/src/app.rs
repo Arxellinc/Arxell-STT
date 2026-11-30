@@ -6,7 +6,23 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const APP_NAME: &str = "Arxell Speak";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_ID: &str = "xtest-x11-4";
+pub const BUILD_ID: &str = "internal-preview-windows-com-1";
+
+/// Distinguish a WebView reload from a new native process when restoring drafts.
+/// This is an ephemeral identity, not a credential or a persisted machine ID.
+pub fn instance_id() -> &'static str {
+    static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        )
+    });
+    &ID
+}
 
 /// Opt-in, process-local diagnostic events. Callers must only pass metadata,
 /// never transcript content, credentials, audio, or destination field values.
@@ -61,19 +77,22 @@ pub fn set_model_status(app: &AppHandle, status: ModelStatus, name: Option<&str>
 pub struct SessionHandle {
     pub stop: Arc<AtomicBool>,
     pub cancel: Arc<AtomicBool>,
-    pub abort: transcribe_cpp::CancelToken,
+    pub abort: crate::engine::CancelToken,
     pub running: Arc<AtomicBool>,
     pub thread: JoinHandle<()>,
 }
 
 #[derive(Default)]
 pub struct AppState {
+    pub activation_ready: AtomicBool,
+    pub held_session: Mutex<crate::activation::HoldState>,
     pub session: Mutex<Option<SessionHandle>>,
     pub settings: Mutex<crate::settings::Settings>,
     pub next_session: AtomicU64,
     pub engine: Arc<Mutex<ModelCache>>,
     pub api: Mutex<Option<crate::host_api::ApiServer>>,
     pub download: Mutex<Option<crate::model_store::Download>>,
+    pub download_status: Mutex<crate::model_store::DownloadEvent>,
     pub exiting: AtomicBool,
     pub setup_error: Mutex<Option<String>>,
     pub loaded_model: Mutex<Option<String>>,
@@ -89,6 +108,7 @@ pub struct AppState {
     pub snapshot: Mutex<SessionSnapshot>,
     /// Serialize revision assignment AND emission across recognition/delivery.
     pub session_events: Mutex<()>,
+    pub transcripts: Mutex<Option<crate::store::Store>>,
 }
 
 #[derive(Default, Clone, serde::Serialize)]
@@ -98,6 +118,7 @@ pub struct SessionSnapshot {
     pub state: String,
     pub text: String,
     pub backend: String,
+    pub delivery_failure: Option<crate::desktop::DeliveryFailure>,
     #[serde(skip)]
     pub started_at: Option<std::time::Instant>,
     #[serde(skip)]

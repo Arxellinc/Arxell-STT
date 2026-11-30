@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${ARXELL_TARGET_DIR:-$ROOT/.local/target}"
-# GPU support is mandatory in the build graph (see src-tauri/Cargo.toml);
-# there is deliberately no feature toggle to disable it.
+# Desktop builds retain GPU support (see src-tauri/Cargo.toml). Independent
+# CPU-only headless builds are documented in docs/HEADLESS.md.
 
 GLSLANG_ROOT="${ARXELL_GLSLANG_ROOT:-$ROOT/.local/tooling/glslc/root}"
 SPIRV_PREFIX="${ARXELL_SPIRV_PREFIX:-$ROOT/.local/tooling/spirv-prefix}"
@@ -45,9 +45,9 @@ case "${1:-check}" in
     npx --no-install tauri bundle --config "$TARGET/linux-package.json" --bundles "$BUNDLES" --ci
     ;;
   run) cargo run ;;
-  test) cargo test ;;
+  test) cargo test --workspace ;;
   fmt) cargo fmt --all ;;
-  lint) cargo clippy --all-targets -- -D warnings ;;
+  lint) cargo clippy --workspace --all-targets -- -D warnings ;;
   example)
     shift
     cargo run --example "$@"

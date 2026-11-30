@@ -22,6 +22,71 @@ pub struct DesktopStream {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// A short footer notice with the diagnostic reason kept separately.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct DeliveryFailure {
+    pub message: &'static str,
+    pub detail: String,
+    pub stage: DeliveryStage,
+    /// Accepted by the adapter; terminal transports cannot prove app readback.
+    pub accepted_characters: usize,
+    /// Attempted batch may be partially inserted. Never automatically replay it.
+    pub uncertain_characters: usize,
+    /// Recognized suffix not attempted by this worker at failure time.
+    pub unattempted_characters: usize,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStage {
+    Discovery,
+    Validation,
+    Modifiers,
+    Recognition,
+    Insertion,
+    Internal,
+}
+
+impl DeliveryFailure {
+    fn unavailable(detail: String) -> Self {
+        Self {
+            message: "Desktop target unavailable.",
+            detail,
+            stage: DeliveryStage::Discovery,
+            accepted_characters: 0,
+            uncertain_characters: 0,
+            unattempted_characters: 0,
+        }
+    }
+
+    pub(crate) fn stopped(detail: String) -> Self {
+        Self {
+            message: "Desktop typing stopped.",
+            detail,
+            stage: DeliveryStage::Internal,
+            accepted_characters: 0,
+            uncertain_characters: 0,
+            unattempted_characters: 0,
+        }
+    }
+
+    fn progress(
+        mut self,
+        stage: DeliveryStage,
+        ledger: &AppendLedger,
+        desired: &str,
+        uncertain: usize,
+    ) -> Self {
+        self.stage = stage;
+        self.accepted_characters = ledger.sent.chars().count();
+        self.uncertain_characters = uncertain;
+        self.unattempted_characters = desired
+            .strip_prefix(&ledger.sent)
+            .map_or(0, |suffix| suffix.chars().count().saturating_sub(uncertain));
+        self
+    }
+}
+
 /// Append-only delivery ledger, shared by all platforms. An unacknowledged
 /// insertion is fatal: replaying it could duplicate text or a shell command.
 #[derive(Default)]
@@ -34,7 +99,9 @@ impl AppendLedger {
         if self.failed {
             return Err("Desktop typing has stopped for this session.".into());
         }
-        desired.strip_prefix(&self.sent).ok_or_else(|| "Recognition revised text already typed. Desktop typing stopped; the full corrected transcript is in Arxell.".into())
+        desired
+            .strip_prefix(&self.sent)
+            .ok_or_else(|| "Recognition revised text already typed.".into())
     }
     pub fn acknowledge(&mut self, text: &str) {
         self.sent.push_str(text);
@@ -88,6 +155,64 @@ pub(crate) fn is_insertion(before: &str, after: &str, inserted: &str) -> bool {
         .any(|i| after[i..].strip_prefix(inserted) == Some(&before[i..]))
 }
 
+/// An immutable observation of a Windows field. UI Automation ranges are
+/// provider-owned and may move as the document changes; never keep a range as
+/// the session's expected caret. The offset is a byte boundary in `text`.
+#[cfg(any(target_os = "windows", test))]
+#[derive(PartialEq, Eq)]
+pub(crate) struct WindowsFieldSnapshot {
+    pub text: String,
+    pub caret: Option<usize>,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsFieldSnapshot {
+    pub fn await_acknowledgement(
+        &self,
+        inserted: &str,
+        timeout: Duration,
+        mut observe: impl FnMut() -> Result<Option<Self>, String>,
+    ) -> Result<Self, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(after) = observe()?
+                && self.acknowledges(&after, inserted)
+            {
+                return Ok(after);
+            }
+            if Instant::now() >= deadline {
+                return Err("Windows did not confirm the typed text at the destination.".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn acknowledges(&self, after: &Self, inserted: &str) -> bool {
+        match (self.caret, after.caret) {
+            (Some(before), Some(end)) => {
+                before.checked_add(inserted.len()) == Some(end)
+                    && self.text.get(..before) == after.text.get(..before)
+                    && after.text.get(before..end) == Some(inserted)
+                    && self.text.get(before..) == after.text.get(end..)
+            }
+            // Some writable controls expose ValuePattern but no caret. Keep
+            // exact value acknowledgement for those, without inventing one.
+            (None, None) => is_insertion(&self.text, &after.text, inserted),
+            _ => false,
+        }
+    }
+
+    pub fn validate(&self, current: &Self) -> Result<(), String> {
+        if self.text != current.text {
+            return Err("Destination was edited outside dictation.".into());
+        }
+        if self.caret != current.caret {
+            return Err("Destination cursor moved.".into());
+        }
+        Ok(())
+    }
+}
+
 /// Retain a possible spoken-control suffix until it is confirmed as ordinary
 /// dictation or stripped by cue resolution. Never type a tentative hypothesis.
 pub(crate) fn safe_committed<'a>(text: &'a str, cues: Option<&crate::cue::CueConfig>) -> &'a str {
@@ -132,18 +257,8 @@ impl DesktopStream {
         let thread = std::thread::Builder::new()
             .name("desktop-delivery".into())
             .spawn(move || {
-                let warn = |message| {
-                    crate::live::emit(
-                        &app,
-                        crate::live::SessionEvent::Delivery {
-                            state: "stopped".into(),
-                            message,
-                        },
-                    )
-                };
-                let result = run(&app, &worker, &cancel, wait_for_focus, terminals);
-                if let Err(message) = result {
-                    warn(message);
+                if let Err(failure) = run(&app, &worker, &cancel, wait_for_focus, terminals) {
+                    crate::live::emit(&app, crate::live::SessionEvent::DeliveryFailure { failure });
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -196,7 +311,7 @@ fn run(
     cancel: &AtomicBool,
     wait_for_focus: bool,
     terminals: bool,
-) -> Result<(), String> {
+) -> Result<(), DeliveryFailure> {
     run_delivery(
         shared,
         cancel,
@@ -220,6 +335,9 @@ trait TextTarget {
     fn uses_keyboard(&self) -> bool {
         true
     }
+    fn keyboard_blocked(&self) -> Option<bool> {
+        None
+    }
     fn validate(&self) -> Result<(), String>;
     fn insert(&mut self, text: &str, cancel: &AtomicBool) -> Result<(), String>;
 }
@@ -232,6 +350,16 @@ impl TextTarget for crate::platform::Destination {
         #[cfg(not(target_os = "linux"))]
         {
             true
+        }
+    }
+    fn keyboard_blocked(&self) -> Option<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            self.keyboard_blocked()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
         }
     }
     fn validate(&self) -> Result<(), String> {
@@ -249,22 +377,20 @@ fn run_delivery<T: TextTarget>(
     blocked: impl Fn() -> bool,
     notify: impl Fn(crate::live::SessionEvent),
     deadline: Duration,
-) -> Result<(), String> {
+) -> Result<(), DeliveryFailure> {
     let started = Instant::now();
-    /* Focus acquisition has a deadline, not an unlimited background retarget. */
+    // Focus acquisition has a deadline, not an unlimited background retarget.
     let mut destination = None;
     let mut ledger = AppendLedger::default();
-    let mut last_capture_error = String::new();
     let mut modifiers_since: Option<Instant> = None;
+    let queue_error = || DeliveryFailure::stopped("Desktop queue failed.".into());
     notify(crate::live::SessionEvent::Delivery {
         state: "waiting".into(),
-        message:
-            "Waiting for an external text field. Click the destination to lock desktop typing."
-                .into(),
+        message: "Waiting for an editable field…".into(),
     });
     loop {
         let (text, finished) = {
-            let mut pending = shared.0.lock().map_err(|_| "Desktop queue failed")?;
+            let mut pending = shared.0.lock().map_err(|_| queue_error())?;
             if pending.cancel || cancel.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -272,7 +398,7 @@ fn run_delivery<T: TextTarget>(
                 pending = shared
                     .1
                     .wait_timeout(pending, Duration::from_millis(60))
-                    .map_err(|_| "Desktop queue failed")?
+                    .map_err(|_| queue_error())?
                     .0;
                 if pending.cancel || cancel.load(Ordering::Acquire) {
                     return Ok(());
@@ -287,46 +413,85 @@ fn run_delivery<T: TextTarget>(
             match capture() {
                 Ok(target) => {
                     destination = Some(target);
-                    notify(crate::live::SessionEvent::Delivery { state: "bound".into(), message: "Desktop target locked. Moving focus stops typing; text is always retained in Arxell.".into() });
+                    notify(crate::live::SessionEvent::Delivery {
+                        state: "bound".into(),
+                        message: "Desktop target locked.".into(),
+                    });
                 }
-                Err(message) => last_capture_error = message,
-            }
-            if destination.is_none() {
-                if started.elapsed() >= deadline || finished {
-                    return Err(format!(
-                        "Desktop target unavailable: {last_capture_error} Transcript retained in Arxell."
-                    ));
+                Err(detail) => {
+                    if started.elapsed() >= deadline || finished {
+                        return Err(DeliveryFailure::unavailable(detail).progress(
+                            DeliveryStage::Discovery,
+                            &ledger,
+                            &text,
+                            0,
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(60));
+                    continue;
                 }
-                std::thread::sleep(Duration::from_millis(60));
-                continue;
             }
         }
-        let target = destination.as_mut().ok_or("Desktop target missing")?;
+        let target = destination
+            .as_mut()
+            .ok_or_else(|| DeliveryFailure::stopped("Desktop target missing.".into()))?;
         target.validate().map_err(|error| {
-            format!("Desktop typing stopped: {error} Transcript retained in Arxell.")
+            DeliveryFailure::stopped(error).progress(DeliveryStage::Validation, &ledger, &text, 0)
         })?;
-        // Direct accessibility edits do not synthesize keys. A missing release
-        // signal must not block them; keep the guard for actual keyboard input.
-        if target.uses_keyboard() && blocked() {
+        // Direct accessibility edits are not key events. For keyboard paths,
+        // prefer live modifier state from the same transport when it is provided.
+        let transport_blocked = target.keyboard_blocked();
+        if target.uses_keyboard() && transport_blocked.unwrap_or_else(&blocked) {
             let since = modifiers_since.get_or_insert_with(Instant::now);
             if finished && since.elapsed() > Duration::from_secs(2) {
-                return Err(
-                    "Shortcut/key release could not be verified. Keyboard delivery stopped; remaining text was kept in Arxell.".into(),
-                );
+                return Err(if transport_blocked.is_some() {
+                    crate::app::trace(format_args!(
+                        "desktop keyboard blocked reason=modifiers_not_clear"
+                    ));
+                    DeliveryFailure {
+                        message: "Desktop typing stopped: keyboard modifiers weren’t clear.",
+                        detail: "Release Ctrl, Alt, Shift and Super before typing. Your transcript is still in Arxell.".into(),
+                        ..DeliveryFailure::stopped(String::new())
+                    }
+                } else {
+                    crate::app::trace(format_args!(
+                        "desktop keyboard blocked reason=shortcut_release_unverified"
+                    ));
+                    DeliveryFailure {
+                        message: "Desktop typing stopped: shortcut release not detected.",
+                        detail: "The desktop did not confirm the shortcut release. Your transcript is still in Arxell.".into(),
+                        ..DeliveryFailure::stopped(String::new())
+                    }
+                }.progress(DeliveryStage::Modifiers, &ledger, &text, 0));
             }
             std::thread::sleep(Duration::from_millis(30));
             continue;
         }
         modifiers_since = None;
-        let suffix: String = ledger.suffix(&text)?.chars().take(64).collect();
+        let suffix: String = ledger
+            .suffix(&text)
+            .map_err(|error| {
+                DeliveryFailure::stopped(error).progress(
+                    DeliveryStage::Recognition,
+                    &ledger,
+                    &text,
+                    0,
+                )
+            })?
+            .chars()
+            .take(64)
+            .collect();
         if !suffix.is_empty() {
             if cancel.load(Ordering::Acquire) {
                 return Ok(());
             }
             if let Err(error) = target.insert(&suffix, cancel) {
                 ledger.fail();
-                return Err(format!(
-                    "Desktop typing stopped: {error} No retry was sent. Transcript retained in Arxell."
+                return Err(DeliveryFailure::stopped(error).progress(
+                    DeliveryStage::Insertion,
+                    &ledger,
+                    &text,
+                    suffix.chars().count(),
                 ));
             }
             ledger.acknowledge(&suffix);
@@ -334,7 +499,7 @@ fn run_delivery<T: TextTarget>(
         if finished && ledger.sent == text {
             notify(crate::live::SessionEvent::Delivery {
                 state: "complete".into(),
-                message: "Desktop typing complete. No Enter or submit key was sent.".into(),
+                message: "Desktop typing complete.".into(),
             });
             return Ok(());
         }
@@ -388,7 +553,7 @@ mod tests {
         state: Arc<Mutex<MockState>>,
         captures: Arc<AtomicUsize>,
         bound: std::sync::mpsc::Receiver<()>,
-        thread: std::thread::JoinHandle<Result<(), String>>,
+        thread: std::thread::JoinHandle<Result<(), DeliveryFailure>>,
     }
     impl Harness {
         fn new(late_binding: bool, uncertain: bool) -> Self {
@@ -498,13 +663,44 @@ mod tests {
         assert_eq!(h.captures.load(Ordering::Acquire), 1);
     }
     #[test]
+    fn worker_reports_an_unavailable_target_without_repeating_the_reason() {
+        let shared = (
+            Mutex::new(Pending {
+                text: "test".into(),
+                finished: true,
+                cancel: false,
+            }),
+            Condvar::new(),
+        );
+        let reason = "No focused editable field was exposed by the destination.";
+        let failure = run_delivery::<MockTarget>(
+            &shared,
+            &AtomicBool::new(false),
+            || Err(reason.into()),
+            || false,
+            |_| {},
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        let event =
+            serde_json::to_value(crate::live::SessionEvent::DeliveryFailure { failure }).unwrap();
+        assert_eq!(event["kind"], "delivery_failure");
+        assert_eq!(event["message"], "Desktop target unavailable.");
+        assert_eq!(event["detail"], reason);
+    }
+    #[test]
     fn worker_never_retries_a_partially_acknowledged_insert() {
         let h = Harness::new(false, true);
         h.wait_bound();
         h.publish("hello", false);
         h.wait_text("hello");
         h.publish("hello world", true);
-        assert!(h.thread.join().unwrap().is_err());
+        let failure = h.thread.join().unwrap().unwrap_err();
+        assert_eq!(failure.message, "Desktop typing stopped.");
+        assert_eq!(failure.detail, "acknowledgement lost");
+        assert_eq!(failure.accepted_characters, 0);
+        assert_eq!(failure.uncertain_characters, 5);
+        assert!(matches!(failure.stage, DeliveryStage::Insertion));
         assert_eq!(h.state.lock().unwrap().inserts, 1);
     }
     #[test]
@@ -564,6 +760,58 @@ mod tests {
         assert!(!is_insertion("hello", "HELLO world", " world"));
         assert!(!is_insertion("abc", "abX", "X"));
     }
+    #[test]
+    fn windows_waits_for_both_text_and_caret_across_successive_batches() {
+        let field = |text: &str, caret| WindowsFieldSnapshot {
+            text: text.into(),
+            caret,
+        };
+        let before = field("pré: tail", Some("pré:".len()));
+        let first = field("pré: 世界🌎 tail", Some("pré: 世界🌎".len()));
+        let stale_caret = field(&first.text, before.caret);
+        assert!(!before.acknowledges(&stale_caret, " 世界🌎"));
+        assert!(first.validate(&stale_caret).is_err());
+        let mut observations = [Some(stale_caret), None, Some(first)].into_iter();
+        let acknowledged = before
+            .await_acknowledgement(" 世界🌎", Duration::from_secs(2), || {
+                Ok(observations.next().expect("no further samples"))
+            })
+            .unwrap();
+        assert!(observations.next().is_none());
+        let second = field("pré: 世界🌎 encore tail", Some("pré: 世界🌎 encore".len()));
+        assert!(acknowledged.acknowledges(&second, " encore"));
+        assert!(!acknowledged.acknowledges(&second, " another"));
+    }
+
+    #[test]
+    fn windows_rejects_wrong_insertion_position_or_changed_destination_text() {
+        let before = WindowsFieldSnapshot {
+            text: "ab".into(),
+            caret: Some(1),
+        };
+        let wrong_position = WindowsFieldSnapshot {
+            text: "abX".into(),
+            caret: Some(3),
+        };
+        assert!(!before.acknowledges(&wrong_position, "X"));
+        assert!(before.validate(&wrong_position).is_err());
+        assert!(
+            before
+                .await_acknowledgement("X", Duration::ZERO, || Ok(None))
+                .is_err()
+        );
+        let value_only = WindowsFieldSnapshot {
+            caret: None,
+            ..before
+        };
+        let after = WindowsFieldSnapshot {
+            caret: None,
+            ..wrong_position
+        };
+        assert!(value_only.acknowledges(&after, "X"));
+        assert!(!value_only.acknowledges(&after, "Y"));
+    }
+
     #[test]
     fn spoken_control_suffixes_are_never_typed_early() {
         let cue = crate::cue::CueConfig::default();

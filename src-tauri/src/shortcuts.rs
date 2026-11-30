@@ -9,13 +9,24 @@ pub fn validate(value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Ok(());
     }
-    if !value.contains('+') {
-        return Err("Use a modified shortcut, for example Ctrl+Shift+Space.".into());
+    if !value.contains('+') && !function_key(value) {
+        return Err("Use a function key (for example F8) or a modified shortcut (for example Ctrl+Shift+Space).".into());
     }
     Shortcut::from_str(value)
         .map(|_| ())
         .map_err(|e| format!("Invalid shortcut: {e}"))
 }
+fn function_key(value: &str) -> bool {
+    // A single function key avoids modifier-release ordering without taking
+    // over a normal typing key.
+    value.get(1..).is_some_and(|number| {
+        let Ok(number) = number.parse::<u8>() else {
+            return false;
+        };
+        (1..=24).contains(&number) && value.eq_ignore_ascii_case(&format!("F{number}"))
+    })
+}
+
 pub fn begin_capture(state: &crate::app::AppState) -> Result<(), String> {
     // Share the session lock with start_dictation_from: capture and microphone
     // start must not race, including activations arriving from another thread.
@@ -69,7 +80,7 @@ mod capture_tests {
         *state.session.lock().unwrap() = Some(SessionHandle {
             stop: Arc::new(AtomicBool::new(false)),
             cancel: Arc::new(AtomicBool::new(false)),
-            abort: transcribe_cpp::CancelToken::new(),
+            abort: crate::engine::CancelToken::new(),
             running: Arc::new(AtomicBool::new(true)),
             thread: std::thread::spawn(|| {}),
         });
@@ -97,11 +108,14 @@ mod capture_tests {
             "Alt+F24",
             "Ctrl+ArrowUp",
             "Ctrl+Escape",
+            "F8",
+            "F24",
         ] {
             assert!(validate(value).is_ok(), "{value}");
         }
         assert!(validate("Space").is_err());
         assert!(validate("Ctrl+F25").is_err());
+        assert!(validate("F25").is_err());
     }
 }
 
@@ -133,6 +147,41 @@ fn toggle(app: &AppHandle) {
         crate::app::trace(format_args!("shortcut toggle outcome=accepted"));
     }
 }
+
+fn shortcut_event(app: &AppHandle, pressed: bool, activate: bool) {
+    let state = app.state::<crate::app::AppState>();
+    let hold = state
+        .settings
+        .lock()
+        .is_ok_and(|s| s.shortcut_mode == crate::settings::ShortcutMode::Hold);
+    if !hold || state.shortcut_capture.load(Ordering::Acquire) {
+        if activate {
+            toggle(app);
+        }
+        return;
+    }
+    let Ok(mut owned) = state.held_session.lock() else {
+        return;
+    };
+    if pressed && activate && owned.can_start() {
+        match crate::ui::start_with_options(
+            app.clone(),
+            app.state(),
+            crate::live::SessionOptions {
+                wait_for_focus: false,
+                hold_to_speak: true,
+            },
+        ) {
+            Ok(id) => owned.started(id),
+            Err(message) => {
+                let _ = app.emit("shortcut-error", message);
+            }
+        }
+    } else if !pressed {
+        drop(owned);
+        let _ = crate::session::release_hold(&state);
+    }
+}
 fn register(app: &AppHandle, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Ok(());
@@ -144,9 +193,7 @@ fn register(app: &AppHandle, value: &str) -> Result<(), String> {
                 .state::<crate::app::AppState>()
                 .shortcut_held
                 .swap(pressed, Ordering::AcqRel);
-            if pressed && !was_held {
-                toggle(app);
-            }
+            shortcut_event(app, pressed, pressed && !was_held);
         })
         .map_err(|e| format!("Shortcut unavailable or already in use: {e}"))
 }
@@ -195,6 +242,11 @@ pub fn reauthorize(app: &AppHandle, value: &str) -> Result<(), String> {
 }
 
 pub fn register_cancel(app: &AppHandle, key: &str) -> bool {
+    // Bare Escape belongs to the foreground application. It still cancels
+    // inside Arxell; modified cancel shortcuts can be explicitly selected.
+    if key == "Escape" {
+        return false;
+    }
     #[cfg(target_os = "linux")]
     if crate::platform::portal::wayland() {
         return false;
@@ -478,9 +530,7 @@ mod wayland {
             app.state::<crate::app::AppState>()
                 .shortcut_held
                 .store(press_gate.held, Ordering::Release);
-            if activate {
-                toggle(app);
-            }
+            shortcut_event(app, member == "Activated", activate);
         }
         Ok(())
     }
@@ -507,6 +557,7 @@ mod wayland {
                 ("Ctrl+Shift+Space", "CTRL+SHIFT+space"),
                 ("Ctrl+K", "CTRL+k"),
                 ("Alt+F12", "ALT+F12"),
+                ("F8", "F8"),
                 ("Super+ArrowUp", "LOGO+Up"),
                 ("Ctrl+Shift+Equal", "CTRL+SHIFT+equal"),
                 ("Ctrl+NumpadAdd", "CTRL+KP_Add"),

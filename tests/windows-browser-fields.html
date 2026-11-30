@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arxell Speak — browser dictation test</title>
+  <style>
+    body { font: 1rem/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 42rem; padding: 0 1rem; }
+    section { margin-block: 1.5rem; }
+    label { display: block; margin-bottom: .35rem; font-weight: bold; }
+    textarea, [contenteditable] { box-sizing: border-box; width: 100%; min-height: 6rem; padding: .5rem; border: 1px solid; font: inherit; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Browser dictation test</h1>
+  <p>This page is local. It does not send, submit, or save text. Use a disposable phrase, not private dictation.</p>
+  <p>Click inside the first empty field and start Arxell with your configured shortcut. Say three short phrases with a pause between them, then stop with the shortcut. Compare the field with the Arxell transcript. If typing stops, note the exact message shown in Arxell.</p>
+  <section>
+    <label for="plain">Plain text area (test this first)</label>
+    <textarea id="plain" autocomplete="off" spellcheck="false"></textarea>
+  </section>
+  <section>
+    <label id="editor-label">Editable region (optional second test)</label>
+    <div contenteditable="true" role="textbox" aria-labelledby="editor-label" aria-multiline="true" spellcheck="false"></div>
+  </section>
+  <p>Run a new session for each field. This page tests normal browser text fields; it does not imitate the address bar or the Google Docs editor.</p>
+</body>
+</html>

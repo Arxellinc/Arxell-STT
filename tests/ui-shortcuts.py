@@ -48,6 +48,7 @@ SCRIPT = r"""
   input = document.getElementById('setting-shortcut');
   button = $('#record-shortcut');
   $('#settings-toggle').click();
+  check($('#settings-groups').firstElementChild === $('#group-dictation') && $('#group-dictation').nextElementSibling === $('#group-shortcuts'), 'Shortcuts & delivery is directly below Dictation');
   check(button.getBoundingClientRect().left >= input.getBoundingClientRect().right, 'record button is to the right of the field');
   const before = calls('save_settings').length;
   await begin();

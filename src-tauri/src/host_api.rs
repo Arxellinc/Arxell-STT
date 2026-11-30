@@ -20,7 +20,7 @@ use tungstenite::{
 
 pub struct ApiServer {
     stop: Arc<AtomicBool>,
-    current: Arc<Mutex<Option<transcribe_cpp::CancelToken>>>,
+    current: Arc<Mutex<Option<crate::engine::CancelToken>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -74,7 +74,7 @@ impl ApiServer {
                 .map_err(|e| format!("API: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
-        let current = Arc::new(Mutex::new(None::<transcribe_cpp::CancelToken>));
+        let current = Arc::new(Mutex::new(None::<crate::engine::CancelToken>));
         let worker_stop = stop.clone();
         let worker_current = current.clone();
         let count = Arc::new(AtomicUsize::new(0));
@@ -182,7 +182,7 @@ fn serve(
     app: AppHandle,
     settings: Settings,
     stop: Arc<AtomicBool>,
-    current: Arc<Mutex<Option<transcribe_cpp::CancelToken>>>,
+    current: Arc<Mutex<Option<crate::engine::CancelToken>>>,
 ) -> Result<(), String> {
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -229,7 +229,7 @@ fn serve(
             return Ok(());
         }
     };
-    let token = transcribe_cpp::CancelToken::new();
+    let token = crate::engine::CancelToken::new();
     *current.lock().map_err(|_| "API lock poisoned")? = Some(token.clone());
     // Recheck after publishing the cancellation handle to close the start race.
     if busy() || stop.load(Ordering::Relaxed) {
@@ -313,7 +313,7 @@ struct ApiHooks<'a, S: Read + Write> {
     last_input: Instant,
     ended: bool,
     error: Option<String>,
-    token: transcribe_cpp::CancelToken,
+    token: crate::engine::CancelToken,
     stop: Arc<AtomicBool>,
 }
 
@@ -460,7 +460,7 @@ mod tests {
             last_input: Instant::now(),
             ended: false,
             error: None,
-            token: transcribe_cpp::CancelToken::new(),
+            token: crate::engine::CancelToken::new(),
             stop: Arc::new(AtomicBool::new(false)),
         };
         let first = hooks.next_frame().unwrap();

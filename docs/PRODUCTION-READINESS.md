@@ -1,5 +1,21 @@
 # Production readiness — prioritized checklist
 
+## Current source refactor
+
+See [IMPLEMENTATION-PLAN.md](./IMPLEMENTATION-PLAN.md) for sequential work and
+test evidence. Stage 1 now separates normal utterance silence from cue timing,
+defaults spoken controls off for new settings, separates optional permissions
+from core recording readiness, preserves retention on reset, and refuses export
+overwrite. Installed-artifact and native-platform acceptance below remain open;
+historical preview notes are not a description of every current source behavior.
+
+Stage 2 source now includes profile ownership/CLI activation, hold-to-speak,
+tray controls and one host lifecycle controller. Stage 3 has structured delivery
+diagnostics, focus-event-assisted Linux discovery and layout-aware AltGr planning.
+See the implementation plan for the seven recorded isolated Wayland/Ptyxis test
+cases and the native combinations still unvalidated. No relaxed destination or
+modifier safeguards are accepted merely because a review proposed them.
+
 Production-ready means a normal user can install Arxell Speak, reach working
 dictation, use it repeatedly without losing text or typing into the wrong place,
 and recover from failures without developer help. Passing unit tests alone is
@@ -17,6 +33,145 @@ as mandatory. Product-scope decisions remain open where explicitly noted.
   separate. A passing mock or compile check is not native-delivery evidence.
 - Platform-specific requirements apply to every platform advertised as supported;
   a narrower first release is acceptable if its limits are explicit.
+
+## Current investigation — first ten items
+
+The checklist above and below remains authoritative; these observations are not
+acceptance. Native tests must use isolated profiles and preserve existing data.
+
+1. **Baseline:** commits are on the remote, but the older test logs and installers
+   still need to be identified and preserved; do not assume local logs are durable.
+2. **Scope:** supported platforms, automatic submission, spoken controls and API
+   remain product decisions; do not remove features without an explicit decision.
+3. **Release evidence:** the GPU-enabled CI run for `51f1fb8` passed Linux and
+   macOS but its Windows job was still waiting at Vulkan SDK installation when
+   checked. A target dependency feature does not prove a working runtime GPU or
+   that a packaged installer includes its runtime dependencies.
+4. **Draft recovery:** the Rust host now owns the draft and history in a JSONL
+   journal, and archive/new-draft transitions are one record. Reopen, corrupt
+   line, failed-write and WebView-reload regressions pass. Killing a packaged app
+   mid-dictation and power-loss acceptance are still pending.
+5. **Storage failures:** transcript commands return after flush/`fsync` or return
+   an error; the WebView queue keeps the failed checkpoint at its head until an
+   explicit retry. A startup journal failure is reported while dictation remains
+   usable. A failed legacy IndexedDB read preserves the old database but does not
+   import it. Native disk-full, permission and endurance tests remain open.
+6. **Export/reset:** collision-safe export (`create_new`) and retention-preserving
+   Reset defaults are implemented and covered by Rust/UI regressions. Save As for
+   a colliding export is not implemented.
+7. **Single instance:** implemented with an OS file lock on the resolved config
+   directory and authenticated loopback IPC; a real subprocess ownership test
+   passes. Installer-level multi-launch acceptance remains platform testing.
+8. **Delivery safety:** platform adapters require native field-by-field tests;
+   no compile or model smoke test establishes safe destination delivery.
+9. **Readiness:** inspect and test the native gate as well as the UI before
+   changing requirements; an in-app path must not bypass recording safeguards.
+10. **Onboarding:** test permission denial and retry on native desktops, including
+    headless hosts through an appropriate interactive session; Xvfb alone does not
+    demonstrate a normal user's permission experience.
+
+**Historical first-run finding (rc.4):** auto-download could start before UI
+listeners, and the setup panel's progress/cancel/retry controls were unwired.
+The rc.5 changes below address those source/UI gaps. A seeded API transcription
+or mock GUI test is still not proof of the unmodified installed first-run GUI,
+real network cancellation/resume, microphone input, or delivery.
+
+## Windows external typing — current release blocker
+
+Reported symptom: external typing stopped in multiple Windows apps, including
+Notepad and Firefox, while Arxell continued transcribing. This is separate from
+the rc.6 desktop-input setup failure. Source review found that
+Windows could acknowledge a batch as soon as its text appeared and record a
+caret that had not advanced yet. The next validation could then mistake the
+provider catching up for a user moving the cursor. It also retained live UIA
+ranges across batches instead of an immutable caret position.
+
+The source now polls for the exact insertion and resulting caret for controls
+that expose both through UI Automation. Value-only controls still use exact
+value acknowledgement. Terminal typing is unchanged. If the destination
+changes or acknowledgement remains uncertain, delivery stops without retry;
+recognition can still finish in Arxell. Automated regressions simulate the
+value appearing before the caret, then verify that another batch is accepted
+at the correct position. This is not yet confirmation of the reported failure
+in the original target app.
+
+- [ ] Test an installed candidate on Windows 11 in non-elevated Notepad and in
+  the originally affected app/field. Dictate several phrases with short pauses,
+  enough to see several live updates and exceed 64 characters. Compare the full
+  destination with the Arxell transcript after shortcut stop, including the last
+  words. Repeat without restarting Arxell.
+- [ ] Repeat in the middle of existing text. Verify that no existing text is
+  replaced, then move the caret or focus between phrases and verify that typing
+  stops with no replay or retargeting. Confirm the full transcript remains in Arxell.
+- [ ] If it still fails, record the build ID, target app/field, exact delivery
+  message, and how the session was started and stopped. The delivery failure
+  appears as a short sentence on the left of the footer, with the reason on
+  hover; it survives WebView reload and clears at the next session. Don't
+  include dictated or pre-existing field text in reports.
+
+## Windows setup correction — 0.1.2-rc.6
+
+Build identity: `internal-preview-windows-com-1`. A user reported installed
+Windows 11 setup failing with `RPC_E_CHANGED_MODE` (`0x80010106`) at desktop
+input. The source reused blocking-pool threads for microphone and desktop
+checks, while CPAL keeps a thread-local STA and UI Automation requests MTA.
+
+Desktop verification now owns a fresh OS thread for the complete MTA/UIA
+lifetime and returns only a plain result. The apartment guard is not Send/Sync,
+failed initialization is never balanced with CoUninitialize, and readiness,
+password/elevation refusals, focus checks and input policy remain unchanged.
+Windows regressions exercise actual CPAL initialization and deterministic pool
+reuse, repeated STA/MTA calls and reference-count balance without recording or
+sending input. See the candidate evidence for executed checks; installed Windows
+11 confirmation and safe destination delivery are still acceptance items.
+
+## Internal preview work — 0.1.2-rc.5
+
+Build identity: `internal-preview-recovery-1`. This is an unsigned internal test
+candidate, not a production release. The checklist below remains authoritative;
+its broad acceptance items are deliberately not checked off by these changes.
+
+Implemented and covered by targeted automated regressions:
+
+- Live-text checkpoints use a 250 ms throttle (not a reset-on-every-update
+  debounce), plus best-effort flush on page hide. The Rust host acknowledges a
+  checkpoint only after appending, flushing and `fsync`ing its journal. OS-crash
+  and power-loss acceptance remains pending.
+- Previous transcript archive and new current draft are one journal record.
+  Write errors leave the old draft/history unchanged. Failed recovery writes
+  block later writes until explicit retry and show a persistent warning rather
+  than silently overwriting the previous draft. Trim, clear and legacy import
+  compact through a synced temporary file and rename.
+- Existing WebView IndexedDB history is imported once and deleted only after the
+  host acknowledges the import. A failed legacy read leaves the old database in
+  place, and new text continues in the host store.
+- A native process/session identity prevents duplicate archives when the
+  WebView reloads during a session. Interrupted text is restored without
+  restarting recording. Saved revisions prevent an old terminal snapshot from
+  erasing a cancelled resume's original text or post-stop edits on reload.
+  Comprehensive OS-crash/endurance acceptance is pending.
+- Model download status is a versioned native snapshot as well as events.
+  Completion saves the default selection and initiates loading in the host,
+  independent of frontend listeners. A late custom-path selection is preserved.
+- The first-run panel handles download/cancel/retry/verification/loading/ready,
+  including a missed initial event or WebView reload. Native transfer failure,
+  disk-full, and installed Windows acceptance remain separate tests.
+- README guidance now describes the actual GPU build policy and current preview,
+  and references retained documents rather than removed planning files.
+
+Reproducible local checks: `./dev-build.sh test`, `./dev-build.sh lint`,
+`cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`,
+`node --test tests/*.test.mjs`, and `/usr/bin/python3 scripts/test-ui.py`.
+The GUI runner isolates display/storage and uses mock native IPC. Its reload and
+aborted-transaction checks do not establish power-loss durability or native
+microphone/keyboard behavior. Windows build and test evidence belongs in the
+candidate's `BUILD-INFO.json`; no Windows acceptance is implied here.
+
+Still open in particular: single-instance ownership, initial-storage-load failure
+recovery, export collisions, reset/retention warnings, readiness separation,
+real desktop-input validation, clean-machine dependencies, signing, upgrades,
+and the final installed-artifact acceptance checklist. Do not remove API or
+spoken controls without an explicit scope decision.
 
 ## Priority 0 — Establish a trustworthy release baseline
 
@@ -50,7 +205,7 @@ their adapters compile.
 
 ### 3. Establish one authoritative release checklist
 
-- [ ] Reconcile retained user guidance with the actual rc.4 source.
+- [ ] Validate retained user guidance against the actual installed preview; the README has been reconciled with rc.5 source, not yet with every platform's installed behavior.
 - [ ] Separate implemented, automatically tested, hardware-validated, and released work.
 - [ ] Record each remaining blocker with its acceptance test.
 - [ ] Run a fresh baseline suite before changing behavior.
@@ -72,7 +227,9 @@ checkpoint and preserves the previous transcript.
 
 ### 5. Make storage failures survivable
 
-- [ ] Handle IndexedDB open, transaction, quota, and write failures.
+- [ ] Handle host journal open, write, compaction, quota, and disk-full failures
+      (implementation and mock failure paths exist; native failures still need
+      acceptance).
 - [ ] Preserve the previous transcript if archiving fails.
 - [ ] Keep dictation, copying, and export usable when history is unavailable.
 - [ ] Surface a persistent recovery action rather than a transient footer error.

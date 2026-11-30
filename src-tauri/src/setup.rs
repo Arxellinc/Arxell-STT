@@ -1,5 +1,6 @@
 //! Permission/readiness gate shared by the UI AND native shortcut start path.
-//! A loaded model alone never authorizes recording or cross-application input.
+//! Microphone and model authorize recording. Optional capabilities are reported
+//! separately; destination adapters still independently enforce delivery access.
 use crate::{
     app::{AppState, ModelStatus},
     settings::Settings,
@@ -58,7 +59,7 @@ pub fn snapshot(state: &AppState, settings: &Settings) -> Snapshot {
         Check {
             id: "desktop",
             label: "Typing into other applications",
-            required: settings.advanced.desktop_enabled,
+            required: false,
             ready: checks.desktop_verified && desktop.supported && desktop.keyboard_ready,
             message: if !settings.advanced.desktop_enabled {
                 "Disabled — in-app transcription only.".into()
@@ -77,7 +78,7 @@ pub fn snapshot(state: &AppState, settings: &Settings) -> Snapshot {
         Check {
             id: "shortcut",
             label: "Global shortcut",
-            required: !settings.shortcut.is_empty(),
+            required: false,
             ready: shortcut,
             message: if settings.shortcut.is_empty() {
                 "Not configured; use the microphone button.".into()
@@ -178,6 +179,27 @@ mod tests {
                 .starts_with("Setup required")
         );
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_keyboard_access_does_not_block_dictation() {
+        if !crate::platform::portal::wayland() {
+            return;
+        }
+        let state = AppState::default();
+        *state.model_status.lock().unwrap() = ModelStatus::Ready;
+        state.setup_checks.lock().unwrap().microphone = Some(String::new());
+        let mut settings = Settings::default();
+        settings.advanced.desktop_enabled = true;
+        settings.shortcut.clear();
+        let report = snapshot(&state, &settings);
+        let desktop = report
+            .checks
+            .iter()
+            .find(|check| check.id == "desktop")
+            .unwrap();
+        assert!(!desktop.ready && !desktop.required);
+        assert!(ensure_ready(&state, &settings).is_ok());
+    }
     #[test]
     fn microphone_check_is_specific_to_the_selected_input() {
         let state = AppState::default();
@@ -194,6 +216,27 @@ mod tests {
             ensure_ready(&state, &settings)
                 .unwrap_err()
                 .contains("still checking")
+        );
+    }
+
+    #[test]
+    fn optional_access_does_not_disable_microphone_button() {
+        let state = AppState::default();
+        *state.model_status.lock().unwrap() = ModelStatus::Ready;
+        state.setup_checks.lock().unwrap().microphone = Some(String::new());
+        let settings = Settings {
+            shortcut: "Ctrl+Shift+Space".into(),
+            ..Default::default()
+        };
+        assert!(!state.shortcut_ready.load(Ordering::Acquire));
+        assert!(ensure_ready(&state, &settings).is_ok());
+        let report = snapshot(&state, &settings);
+        assert!(
+            report
+                .checks
+                .iter()
+                .filter(|c| c.id == "desktop" || c.id == "shortcut")
+                .all(|c| !c.required)
         );
     }
 }

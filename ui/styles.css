@@ -122,6 +122,11 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 #setup-model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #setup-permissions, #model-download-cancel, #model-download-retry { flex: none; font-size: 12px; }
 
+/* A storage failure stays visible even when unrelated status messages change. */
+.recovery-panel { flex: none; display: flex; align-items: center; gap: 12px; padding: 8px 20px; background: var(--card); border-bottom: 1px solid var(--warn); font-size: 12px; }
+#recovery-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#retry-recovery { flex: none; }
+
 /* Settings groups: title left, advanced toggle right, rows in a rounded card. */
 .group { margin-bottom: 22px; }
 .group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px 8px; }
@@ -156,7 +161,6 @@ a { color: inherit; }
 #message.error { color: inherit; font-weight: 500; }
 footer { justify-content: flex-start; border-top: 1px solid var(--bg); color: var(--muted); font-size: 11px; }
 footer span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.footer-right { display: flex; align-items: center; gap: 16px; flex: none; margin-left: auto; }
+.footer-right { display: flex; align-items: center; gap: 16px; flex: 0 1 auto; min-width: 0; max-width: 60%; margin-left: auto; }
 #backend:empty { display: none; }
-#shortcut-label { flex: none; }
 @media (max-width: 480px) { header, footer { padding: 10px 12px; } main { padding: 12px 12px 4px; } .setup-panel { padding-inline: 12px; } .setting-row { gap: 10px; } }

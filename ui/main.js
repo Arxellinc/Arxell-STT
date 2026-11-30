@@ -1,6 +1,8 @@
-import { archiveTranscript, clearHistory, loadDraft, loadHistory, saveDraft, trimHistory } from "./history.js";
+import { clearHistory, loadDraft, loadHistory, replaceDraft, saveDraft, trimHistory } from "./history.js";
 import { ShortcutRecorder } from "./shortcut.js";
 import { PermissionSetup } from "./setup.js";
+import { TranscriptRecovery } from "./recovery.js";
+import { ModelSetup } from "./model-setup.js";
 
 const $ = (selector) => document.querySelector(selector);
 const invoke = window.__TAURI__?.core?.invoke;
@@ -40,6 +42,12 @@ let saveChain = Promise.resolve();
 let settingsDirty = false;
 let shortcutRecorder;
 let permissionSetup;
+let modelSetup;
+let instanceId = "";
+let draftSessionKey = "";
+let restoredDraft;
+let restoringSession = true;
+const deferredSessionEvents = [];
 let restartPending = false;
 let restartInProgress = false;
 let displayedSessionId = 0;
@@ -47,7 +55,6 @@ let resumingCurrent = false;
 let historyCount = 50;
 let historyVisible = true;
 let historyChain = Promise.resolve();
-let draftTimer = 0;
 let historyRender = 0;
 const expandedHistory = new Set();
 
@@ -75,8 +82,23 @@ const SECTIONS = [
       { path: "advanced.cue.max_cue_ms", label: "Maximum cue duration (ms)", type: "number", min: 1, max: 10000, step: 1 },
       { path: "advanced.vad_threshold", label: "Earshot speech threshold", type: "number", min: .05, max: .95, step: .05 },
       { path: "advanced.speech_hold_ms", label: "Speech hold (ms; adds pause delay)", type: "number", min: 0, max: 200, step: 16 },
+      { path: "advanced.utterance_end_ms", label: "Utterance silence (ms; spoken controls off)", type: "number", min: 250, max: 5000, step: 50 },
       { path: "advanced.max_session_seconds", label: "Maximum session (seconds)", type: "number", min: 10, max: 3600, step: 1 },
       { path: "advanced.diagnostics", label: "Metadata diagnostics (console only)", type: "checkbox" },
+    ],
+  },
+  {
+    id: "shortcuts",
+    title: "Shortcuts & delivery",
+    rows: [
+      { path: "shortcut", label: "Dictation shortcut", placeholder: "Not set" },
+      { path: "shortcut_mode", label: "Shortcut mode", options: [["toggle", "Press to start / stop"], ["hold", "Hold to speak · release to deliver"]] },
+      { custom: "shortcut-permission" },
+      { path: "cancel_key", label: "Cancel key", options: [["Escape", "Escape · in-app only"], ["Control+Escape", "Ctrl+Escape · global where supported"], ["Alt+Escape", "Alt+Escape · global where supported"]] },
+      { path: "advanced.desktop_enabled", label: "Stream dictation into other applications", type: "checkbox" },
+      { path: "advanced.terminal_enabled", label: "Allow typing into terminals", type: "checkbox" },
+      { path: "advanced.x11_keyboard_enabled", label: "X11 keyboard delivery (no system permission exists)", type: "checkbox" },
+      { custom: "desktop-permission" },
     ],
   },
   {
@@ -99,19 +121,6 @@ const SECTIONS = [
     advanced: [
       { path: "model_path", label: "Model file path" },
       { path: "advanced.idle_unload_seconds", label: "Unload after idle (seconds; 0 = never)", type: "number", min: 0, max: 3600, step: 1 },
-    ],
-  },
-  {
-    id: "shortcuts",
-    title: "Shortcuts & delivery",
-    rows: [
-      { path: "shortcut", label: "Dictation shortcut", placeholder: "Not set" },
-      { custom: "shortcut-permission" },
-      { path: "cancel_key", label: "Cancel key (global where supported)", options: [["Escape", "Escape"], ["Control+Escape", "Ctrl+Escape"], ["Alt+Escape", "Alt+Escape"]] },
-      { path: "advanced.desktop_enabled", label: "Stream dictation into other applications", type: "checkbox" },
-      { path: "advanced.terminal_enabled", label: "Allow typing into terminals", type: "checkbox" },
-      { path: "advanced.x11_keyboard_enabled", label: "X11 keyboard delivery (no system permission exists)", type: "checkbox" },
-      { custom: "desktop-permission" },
     ],
   },
   {
@@ -154,7 +163,7 @@ const TIPS = {
   shortcut: "Press to start dictation from another app. It stops automatically after silence; press again to finish early. Leave blank to disable.",
   cancel_key: "Key to cancel the current session.",
   "advanced.desktop_enabled": "Stream committed words into one verified external text field. Focus discovery does not block recording.",
-  "advanced.terminal_enabled": "Allow Unicode typing into a verified terminal. Never sends Enter, Escape, Tab or other control keys.",
+  "advanced.terminal_enabled": "Type characters available in the active keyboard layout into a verified terminal. Unacknowledged Unicode remapping is refused. Never sends Enter, Escape, Tab or other control keys.",
   "advanced.x11_keyboard_enabled": "X11 sessions cannot show a system permission dialog. Enable to let Arxell type into other applications on X11 using the standard XTest mechanism; focus is verified before each chunk.",
   "advanced.submit_enabled": "Allow activation of the field after a submit cue.",
   "advanced.submit_key": "Action used to submit after inserting text.",
@@ -305,7 +314,7 @@ function controlRow(entry) {
     hint.id = "shortcut-hint";
     hint.className = "shortcut-hint";
     hint.setAttribute("role", "status");
-    hint.textContent = "Click Record shortcut, press your combination, then click Stop recording to set it. Escape cancels. Clear the field to disable.";
+    hint.textContent = "Click Record shortcut, press a function key or combination, then click Stop recording. Escape cancels. Clear the field to disable.";
     row.append(label, actions, hint);
   } else row.append(label, control);
   return row;
@@ -382,12 +391,21 @@ window.addEventListener("scroll", () => { tooltip.hidden = true; }, true);
 const ALL_ROWS = SECTIONS.flatMap((section) => [...section.rows, ...(section.advanced ?? [])]).filter((entry) => entry.path);
 
 
+let deliveryFailure = null;
 function message(text = "", error = false) {
+  const failure = text ? null : deliveryFailure;
   const element = $("#message");
-  element.textContent = text;
-  element.title = text;
-  element.hidden = !text;
-  element.classList.toggle("error", error);
+  element.textContent = failure?.message ?? text;
+  element.title = failure?.detail || element.textContent;
+  if (failure?.stage) {
+    element.title += ` [${failure.stage}: ${failure.accepted_characters ?? 0} accepted by transport; ${failure.uncertain_characters ?? 0} uncertain; ${failure.unattempted_characters ?? 0} not attempted at failure]`;
+  }
+  element.hidden = !element.textContent;
+  element.classList.toggle("error", error || Boolean(failure));
+}
+function showDeliveryFailure(failure = null) {
+  deliveryFailure = failure;
+  message();
 }
 function state(label, kind = "") {
   const light = $("#state-label");
@@ -414,6 +432,7 @@ let modelHint = false;
 function applyModelState(next, name) {
   loadedModel(name);
   modelState = next || "missing";
+  modelSetup?.setModelState(modelState);
   if ((modelState === "missing" || modelState === "error") && !restartPending && !restartInProgress) {
     if (downloading) message("Downloading the speech model…"); // Progress lives in the setup panel.
     else message(modelState === "missing"
@@ -536,7 +555,8 @@ async function saveSettings({ announce = true, force = false } = {}) {
     if (announce) message("Settings saved.");
     return;
   }
-  const needsAccess = (!configuration.advanced.desktop_enabled && next.advanced.desktop_enabled) || configuration.microphone !== next.microphone;
+  const desktopNewlyEnabled = !configuration.advanced.desktop_enabled && next.advanced.desktop_enabled;
+  const microphoneChanged = configuration.microphone !== next.microphone;
   const restart = settingsNeedRestart(configuration, next);
   const previousRestart = restartPending;
   if (restart) restartPending = true;
@@ -557,7 +577,10 @@ async function saveSettings({ announce = true, force = false } = {}) {
   controls();
   await refreshCatalogue();
   await permissionSetup?.refresh();
-  if (needsAccess) setTimeout(() => permissionSetup?.run(), 0);
+  const desktopRequiresSetup = permissionSetup?.report?.checks.some(check => check.id === "desktop" && check.required && !check.ready);
+  if (microphoneChanged || (desktopNewlyEnabled && desktopRequiresSetup)) {
+    setTimeout(() => permissionSetup?.run(), 0);
+  }
   if (announce) {
     message(restartPending
       ? "Settings saved · session will restart, please wait."
@@ -588,12 +611,6 @@ async function flushSettings() {
     message(String(error), true);
   });
 }
-async function save() {
-  clearTimeout(saveTimer);
-  saveTimer = 0;
-  await enqueueSave({ announce: false, force: true });
-}
-
 function updateInstall(installed) {
   const row = $("#model-install-row");
   if (row) row.hidden = Boolean(installed);
@@ -633,6 +650,23 @@ permissionSetup = new PermissionSetup({
   notice: text => message(text),
   error: error => message(`Last setup attempt failed: ${error}`, true),
 });
+modelSetup = new ModelSetup({
+  invoke, before: flushSettings,
+  changed: () => { downloading = modelSetup.downloading || modelSetup.requesting; permissionSetup.render(); controls(); },
+  error: error => message(String(error), true),
+});
+permissionSetup.model = modelSetup;
+const recovery = new TranscriptRecovery({
+  saveDraft, replaceDraft,
+  error: error => {
+    $("#recovery-panel").hidden = false;
+    $("#recovery-message").textContent = `Local recovery could not be saved: ${error}. Keep this window open; copy or export important text, then retry.`;
+  },
+  saved: () => { $("#recovery-panel").hidden = true; },
+});
+$("#retry-recovery").addEventListener("click", () => recovery.retry());
+window.addEventListener("pagehide", () => recovery.flush());
+document.addEventListener("visibilitychange", () => { if (document.hidden) recovery.flush(); });
 
 $("#settings-toggle").addEventListener("click", () => {
   shortcutRecorder.cancel();
@@ -744,10 +778,11 @@ async function saveText(value) {
 $("#save").addEventListener("click", () => action(() => saveText(transcript.value)));
 function updateKeyboardStatus() {
   const check = permissionSetup?.report?.checks.find(check => check.id === "desktop");
-  if (!check) return;
-  $("#desktop-keyboard-status").textContent = !check.required ? "Disabled" : check.ready ? "Granted" : desktopAvailable ? "Access required" : "Unavailable";
+  if (!check || !configuration) return;
+  const enabled = configuration.advanced.desktop_enabled;
+  $("#desktop-keyboard-status").textContent = !enabled ? "Disabled" : check.ready ? "Granted" : !desktopAvailable ? "Unavailable" : check.required ? "Access required" : "Not granted (optional)";
   $("#desktop-keyboard-status").title = check.message;
-  $("#desktop-permission").hidden = !check.required || check.ready || !desktopAvailable;
+  $("#desktop-permission").hidden = !enabled || check.ready || !desktopAvailable;
 }
 async function refreshDesktopStatus() {
   if (!invoke) return;
@@ -762,9 +797,19 @@ async function refreshDesktopStatus() {
   return status;
 }
 $("#desktop-refresh").addEventListener("click", () => action(refreshDesktopStatus));
-$("#desktop-permission").addEventListener("click", () => action(async () => {
-  await permissionSetup.run();
-  await refreshDesktopStatus();
+$("#desktop-permission").addEventListener("click", (event) => action(async () => {
+  const button = event.currentTarget;
+  if (button.disabled || permissionSetup.busy) return;
+  button.disabled = true;
+  try {
+    await flushSettings();
+    message("Requesting keyboard access. Complete the system dialog if one appears.");
+    const status = await invoke("prepare_desktop");
+    message(status.keyboard_ready ? "Keyboard access granted." : status.message);
+  } finally {
+    button.disabled = false;
+    await permissionSetup.refresh();
+  }
 }));
 $("#verify").addEventListener("click", () => action(async () => {
   $("#verify").disabled = true;
@@ -773,16 +818,10 @@ $("#verify").addEventListener("click", () => action(async () => {
   finally { $("#verify").disabled = false; }
 }));
 $("#unload").addEventListener("click", () => action(async () => { await invoke("unload_model"); loadedModel(null); }));
-$("#download").addEventListener("click", () => action(async () => {
-  if (!$("#settings-form").reportValidity()) return;
-  await save();
-  downloading = true;
-  message("Starting model download…");
-  controls();
-  try { await invoke("download_model"); }
-  catch (error) { downloading = false; controls(); throw error; }
-}));
-$("#cancel-download").addEventListener("click", () => action(async () => { await invoke("cancel_download"); message("Cancelling download…"); }));
+$("#download").addEventListener("click", () => {
+  if ($("#settings-form").reportValidity()) modelSetup.download();
+});
+$("#cancel-download").addEventListener("click", () => modelSetup.cancel());
 $("#copy-token").addEventListener("click", () => action(async () => { await navigator.clipboard.writeText(configuration.advanced.api_token); message("API token copied."); }));
 $("#regenerate-token").addEventListener("click", () => action(async () => {
   clearTimeout(saveTimer);
@@ -796,7 +835,7 @@ $("#regenerate-token").addEventListener("click", () => action(async () => {
   message("New token saved. Existing API clients were disconnected.");
 }));
 $("#reset").addEventListener("click", () => action(async () => {
-  if (!window.confirm("Restore defaults? Model files and the transcript will be kept.")) return;
+  if (!window.confirm("Restore defaults? Model files, transcripts and history retention will be kept.")) return;
   clearTimeout(saveTimer);
   saveTimer = 0;
   configuration = await invoke("reset_settings");
@@ -819,28 +858,30 @@ function queueHistory(work) {
   return historyChain;
 }
 function currentEntry() {
-  return { text: transcript.value, date: $("#timestamp").dateTime || new Date().toISOString() };
+  return { text: transcript.value, date: $("#timestamp").dateTime || new Date().toISOString(),
+    sessionKey: draftSessionKey, revision, prefix: active ? resumePrefix : "", resumeOriginal: active ? resumeOriginal : "", interrupted: active };
 }
 function scheduleDraft() {
-  clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => {
-    const entry = currentEntry();
-    queueHistory(() => saveDraft(entry));
-  }, 250);
+  recovery.checkpoint(currentEntry());
 }
 function beginTranscript(id) {
-  clearTimeout(draftTimer);
+  const key = `${instanceId}:${id}`;
+  const sameSession = key === draftSessionKey;
   const previous = currentEntry();
-  const keepDate = resumingCurrent;
-  if (!resumingCurrent && previous.text.trim()) {
-    queueHistory(async () => {
-      await archiveTranscript(previous, configuration?.history_limit ?? 10);
-      await renderHistory(true);
-    });
+  const archive = !sameSession && !resumingCurrent && previous.text.trim() ? previous : null;
+  if (sameSession) {
+    resumePrefix = restoredDraft?.prefix || resumePrefix;
+    resumeOriginal = restoredDraft?.resumeOriginal || resumeOriginal;
+  } else {
+    transcript.value = resumePrefix.trimEnd();
+    if (!resumingCurrent) stampTranscript();
   }
+  draftSessionKey = key;
   displayedSessionId = id;
-  transcript.value = resumePrefix.trimEnd();
-  if (!keepDate) stampTranscript();
+  showDeliveryFailure();
+  recovery.begin(archive, { ...currentEntry(), prefix: resumePrefix, resumeOriginal, interrupted: true }, configuration?.history_limit ?? 10);
+  // Rendering is not part of the recovery transaction and must not block it.
+  recovery.flush().then(saved => { if (saved && archive) queueHistory(() => renderHistory(true)); });
   resumingCurrent = false;
   resizeTranscript();
 }
@@ -923,6 +964,41 @@ async function renderHistory(follow = false) {
   controls();
 }
 
+function handleSessionEvent(payload) {
+  if (payload.session_id < sessionId || (payload.revision && payload.revision <= revision)) return;
+  if (payload.session_id > displayedSessionId) beginTranscript(payload.session_id);
+  sessionId = payload.session_id;
+  revision = payload.revision || revision;
+  if (payload.kind === "state") {
+    active = !["complete", "cancelled", "error"].includes(payload.state);
+    if (!active) {
+      resumePrefix = "";
+      resumeOriginal = "";
+      scheduleDraft();
+      if (configuration && configuration.history_visible !== historyVisible) scheduleSave();
+    }
+    const labels = { loading: "Loading model", listening: "Listening", finalizing: "Finishing…", cancelled: "Cancelled", error: "Error" };
+    if (payload.state === "complete") refreshStatus();
+    else state(labels[payload.state] ?? payload.state, payload.state === "error" ? "bad" : "");
+  } else if (["interim", "final"].includes(payload.kind)) {
+    if (payload.kind === "final" && payload.action === "Cancel" && resumeOriginal) {
+      transcript.value = resumeOriginal;
+      resizeTranscript();
+    } else applyTranscript(payload.text);
+    scheduleDraft();
+    if (!deliveryFailure && payload.kind === "final") {
+      if (payload.action === "EndSubmit") message("No submission was sent.");
+      if (payload.action === "Submitted") message("Destination activated.");
+    }
+  } else if (payload.kind === "delivery_failure") {
+    showDeliveryFailure(payload);
+  } else if (payload.kind === "delivery") {
+    if (!deliveryFailure) message(payload.message);
+  } else if (payload.kind === "backend") $("#backend").textContent = payload.backend;
+  else if (payload.kind === "error" || (payload.kind === "warning" && !deliveryFailure)) message(payload.message, payload.kind === "error");
+  controls();
+}
+
 async function init() {
   controls(); // No settings or shortcut capture before native setup completes.
   resizeTranscript();
@@ -930,35 +1006,8 @@ async function init() {
   if (!invoke) { initializing = false; state("Browser preview"); controls(); return; }
   try {
     await window.__TAURI__.event.listen("session-event", ({ payload }) => {
-      if (payload.session_id < sessionId || (payload.revision && payload.revision <= revision)) return;
-      if (payload.session_id > displayedSessionId) beginTranscript(payload.session_id);
-      sessionId = payload.session_id;
-      revision = payload.revision || revision;
-      if (payload.kind === "state") {
-        active = !["complete", "cancelled", "error"].includes(payload.state);
-        if (!active) {
-          resumePrefix = "";
-          resumeOriginal = "";
-          scheduleDraft();
-          if (configuration && configuration.history_visible !== historyVisible) scheduleSave();
-        }
-        const labels = { loading: "Loading model", listening: "Listening", finalizing: "Finishing…", cancelled: "Cancelled", error: "Error" };
-        if (payload.state === "complete") refreshStatus();
-        else state(labels[payload.state] ?? payload.state, payload.state === "error" ? "bad" : "");
-      } else if (["interim", "final"].includes(payload.kind)) {
-        if (payload.kind === "final" && payload.action === "Cancel" && resumeOriginal) {
-          transcript.value = resumeOriginal;
-          resizeTranscript();
-        } else applyTranscript(payload.text);
-        if (payload.kind === "final") resumePrefix = "";
-        if (payload.kind === "final" && payload.action === "EndSubmit") message("Dictation finished. Press Enter in the destination yourself; no submission was sent.");
-        if (payload.kind === "final" && payload.action === "Submitted") message("Destination activated.");
-      } else if (payload.kind === "delivery") {
-        $("#dictation").dataset.delivery = payload.state;
-        message(payload.message, payload.state === "stopped");
-      } else if (payload.kind === "backend") $("#backend").textContent = payload.backend;
-      else if (["warning", "error"].includes(payload.kind)) message(payload.message, payload.kind === "error");
-      controls();
+      if (restoringSession) deferredSessionEvents.push(payload);
+      else handleSessionEvent(payload);
     });
     await window.__TAURI__.event.listen("model-state", ({ payload }) => {
       if (restartInProgress && ["ready", "error"].includes(payload.state)) {
@@ -976,23 +1025,14 @@ async function init() {
     await window.__TAURI__.event.listen("shortcut-error", ({ payload }) => message(payload, true));
     await window.__TAURI__.event.listen("shortcut-status", ({ payload }) => message(payload));
     await window.__TAURI__.event.listen("model-download", ({ payload }) => {
-      downloading = ["downloading", "verifying"].includes(payload.state);
-      if (payload.state === "complete") {
-        field("model_path").value = payload.message;
-        action(async () => {
-          await save();
-          restartPending = false;
-          invoke("preload_model").catch(() => {});
-          await refreshCatalogue();
-          message("Model installed and selected.");
-        });
-      } else message(payload.message || `${payload.state === "verifying" ? "Verifying model" : "Downloading model"} · ${Math.floor(payload.received / payload.total * 100)}%`, payload.state === "error");
-      controls();
+      modelSetup.update(payload);
+      if (payload.state === "complete" && configuration) action(refreshCatalogue);
     });
     await invoke("end_shortcut_capture"); // Recover cleanly from a WebView reload.
     const info = await invoke("app_info");
     desktopAvailable = info.desktop_available === true;
     appBuild = info.build_id || "";
+    instanceId = info.instance_id || "unknown-process";
     await refreshDesktopStatus().catch((error) => message(String(error), true));
     configuration = await invoke("get_settings");
     const microphones = await invoke("input_devices").catch(() => []);
@@ -1003,8 +1043,10 @@ async function init() {
     showSettings();
     await queueHistory(async () => {
       const draft = await loadDraft();
+      restoredDraft = draft;
       if (draft && !active && !sessionId) {
         transcript.value = draft.text;
+        draftSessionKey = draft.sessionKey || "";
         stampTranscript(draft.date);
       }
       await trimHistory(configuration.history_limit ?? 10);
@@ -1023,23 +1065,46 @@ async function init() {
       const snapshot = runtime.snapshot;
       sessionId = snapshot.session_id;
       revision = snapshot.revision;
-      displayedSessionId = snapshot.session_id;
-      if (snapshot.session_id || snapshot.text) {
-        applyTranscript(snapshot.text);
+      const snapshotActive = ["loading", "listening", "finalizing"].includes(snapshot.state);
+      // A terminal snapshot contains only native recognition text, not an
+      // original restored by Cancel or edits made after stopping. Keep a
+      // completed checkpoint at this revision; replay only a newer snapshot.
+      const savedTerminal = !snapshotActive && !restoredDraft?.interrupted
+        && draftSessionKey === `${instanceId}:${snapshot.session_id}`
+        && (restoredDraft?.revision ?? -1) >= snapshot.revision;
+      if (savedTerminal) {
+        displayedSessionId = snapshot.session_id;
+      } else {
+        if (snapshot.session_id > displayedSessionId) beginTranscript(snapshot.session_id);
+        if (snapshot.state === "cancelled" && resumeOriginal) {
+          transcript.value = resumeOriginal;
+        } else if (snapshot.session_id || snapshot.text) {
+          applyTranscript(snapshot.text);
+        }
+        if (!snapshotActive) { resumePrefix = ""; resumeOriginal = ""; }
       }
+      showDeliveryFailure(snapshot.delivery_failure);
+      active = snapshotActive;
       if (runtime.loaded_model) $("#backend").textContent = snapshot.backend || "";
-      active = ["loading", "listening", "finalizing"].includes(snapshot.state);
       if (active) state("Dictation active");
+      if (snapshot.session_id && !savedTerminal) scheduleDraft();
     }
     applyModelState(runtime.model_state, runtime.loaded_model);
+    await modelSetup.refresh();
     if (info.warning) message(info.warning, true);
-    else if (!configuration.advanced.desktop_enabled) message("External typing is off. Enable Stream dictation into other applications under Shortcuts & delivery.");
+    else if (!deliveryFailure && restoredDraft?.interrupted && !active) message("Recovered an interrupted transcript. Recording was not restarted; review the text before resuming.");
+    else if (!configuration.advanced.desktop_enabled && !deliveryFailure) message("External typing is off.");
     // Safety net: startup already preloads, but recover from a missed event.
     invoke("preload_model").catch(() => {});
   } catch (error) { state("Setup needed", "bad"); message(String(error), true); }
+  restoringSession = false;
+  deferredSessionEvents.splice(0).forEach(handleSessionEvent);
   initializing = false;
   resizeTranscript();
   controls();
-  if (invoke) await permissionSetup.initialize();
+  if (invoke) {
+    modelSetup.startPolling();
+    await permissionSetup.initialize();
+  }
 }
 init();
