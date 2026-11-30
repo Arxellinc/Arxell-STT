@@ -106,8 +106,8 @@ select:hover, input:hover { border-color: var(--input-hover); }
 
 /* Borderless right-side control rail vertically centered over the full height. */
 .composer-rail { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; width: 38px; flex-shrink: 0; padding: 0; background: none; border: 0; }
-.rail-button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); transition: background .12s ease, color .12s ease; }
-.rail-button svg { width: 15px; height: 15px; }
+.rail-button { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--muted); transition: background .12s ease, color .12s ease; }
+.rail-button svg { width: 19px; height: 19px; }
 .rail-button:hover:not(:disabled) { background: var(--control); color: var(--text); }
 .rail-button[aria-pressed="true"] { color: var(--violet); background: var(--bubble); }
 .rail-button:disabled { opacity: .3; }
