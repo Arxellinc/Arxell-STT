@@ -96,6 +96,7 @@ const SECTIONS = [
       { custom: "shortcut-permission" },
       { path: "cancel_key", label: "Cancel key", options: [["Escape", "Escape · in-app only"], ["Control+Escape", "Ctrl+Escape · global where supported"], ["Alt+Escape", "Alt+Escape · global where supported"]] },
       { path: "advanced.desktop_enabled", label: "Stream dictation into other applications", type: "checkbox" },
+      { path: "advanced.smart_formatting", label: "Spoken punctuation & number formatting", type: "checkbox" },
       { path: "advanced.terminal_enabled", label: "Allow typing into terminals", type: "checkbox" },
       { path: "advanced.x11_keyboard_enabled", label: "X11 keyboard delivery (no system permission exists)", type: "checkbox" },
       { custom: "desktop-permission" },

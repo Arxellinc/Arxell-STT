@@ -5,6 +5,7 @@ pub mod bundles;
 pub mod cancel;
 pub mod capture;
 pub mod engine;
+pub mod format;
 #[cfg(feature = "capture")]
 pub mod mic;
 pub mod provider;

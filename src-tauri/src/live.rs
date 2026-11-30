@@ -103,6 +103,22 @@ impl Default for RunResult {
     }
 }
 
+fn format_committed(text: &str, smart: bool) -> String {
+    if smart {
+        voice_core::format::format_text(text)
+    } else {
+        text.to_owned()
+    }
+}
+
+fn format_stream_safe(text: &str, smart: bool) -> String {
+    if smart {
+        voice_core::format::format_text(voice_core::format::streaming_safe_prefix(text))
+    } else {
+        text.to_owned()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Continuous mode
 // ---------------------------------------------------------------------------
@@ -118,6 +134,7 @@ struct ContinuousHooks<'a> {
     last_emitted: String,
     capture_error: Option<String>,
     cues_enabled: bool,
+    smart_formatting: bool,
     max_ms: u64,
     recent_audio: VecDeque<AudioFrame>,
     recent_ms: u64,
@@ -169,12 +186,14 @@ impl StreamHooks for ContinuousHooks<'_> {
             self.gate.on_text(committed);
         }
         if let Some(desktop) = self.desktop {
-            desktop.publish(crate::desktop::safe_committed(
+            let safe = crate::desktop::safe_committed(
                 committed,
                 self.cues_enabled.then_some(&self.cue_config),
-            ));
+            );
+            desktop.publish(&format_stream_safe(safe, self.smart_formatting));
         }
-        let text = format!("{committed}{tentative}");
+        let raw = format!("{committed}{tentative}");
+        let text = format_committed(&raw, self.smart_formatting);
         if text != self.last_emitted {
             self.last_emitted = text.clone();
             emit(&self.app, SessionEvent::Interim { text });
@@ -206,6 +225,7 @@ struct SegmentHooks<'a> {
     capture_error: Option<String>,
     desktop: Option<&'a DesktopStream>,
     cue_config: Option<&'a crate::cue::CueConfig>,
+    smart_formatting: bool,
 }
 
 impl StreamHooks for SegmentHooks<'_> {
@@ -245,12 +265,14 @@ impl StreamHooks for SegmentHooks<'_> {
     fn on_text(&mut self, _input_ms: i64, committed: &str, tentative: &str) {
         if let Some(desktop) = self.desktop {
             let safe = crate::desktop::safe_committed(committed, self.cue_config);
-            desktop.publish(&join(&[self.prefix, safe]));
+            let formatted = format_stream_safe(safe, self.smart_formatting);
+            desktop.publish(&join(&[self.prefix, &formatted]));
         }
+        let current = format_committed(&join(&[committed, tentative]), self.smart_formatting);
         emit(
             self.app,
             SessionEvent::Interim {
-                text: join(&[self.prefix, committed, tentative]),
+                text: join(&[self.prefix, &current]),
             },
         );
     }
@@ -663,6 +685,7 @@ fn run_gated(
                 capture_error: None,
                 desktop,
                 cue_config: settings.advanced.cues_enabled.then_some(cue),
+                smart_formatting: settings.advanced.smart_formatting,
             };
             // Recognition now consumes live capture, not a completed phrase.
             let decode_preset = if result.segments == 0 {
@@ -691,7 +714,10 @@ fn run_gated(
                 };
                 match action {
                     Some(action) => pending = Some((action, text.to_owned(), last_speech_ms)),
-                    None => append(&mut session_text, text, app),
+                    None => {
+                        let formatted = format_committed(text, settings.advanced.smart_formatting);
+                        append(&mut session_text, &formatted, app);
+                    }
                 }
             }
         } else {
@@ -726,7 +752,8 @@ fn run_gated(
         }
     }
     if let Some((_, text, _)) = pending.take() {
-        append(&mut session_text, &text, app);
+        let formatted = format_committed(&text, settings.advanced.smart_formatting);
+        append(&mut session_text, &formatted, app);
     }
     result.text = session_text;
     Ok(result)
@@ -787,6 +814,7 @@ fn run_continuous(
         last_emitted: String::new(),
         capture_error: None,
         cues_enabled: settings.advanced.cues_enabled,
+        smart_formatting: settings.advanced.smart_formatting,
         max_ms: settings.advanced.max_session_seconds * 1_000,
         recent_audio: VecDeque::new(),
         recent_ms: settings.advanced.cue.max_cue_ms + settings.advanced.cue.confirm_ms + 1_000,
@@ -830,11 +858,12 @@ fn run_continuous(
     } else {
         None
     };
-    let text = if cue.is_some() {
+    let raw_text = if cue.is_some() {
         filtered.unwrap_or(outcome.final_text)
     } else {
         outcome.final_text
     };
+    let text = format_committed(&raw_text, settings.advanced.smart_formatting);
     Ok(RunResult {
         text,
         cue,
