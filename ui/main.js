@@ -689,7 +689,7 @@ let compactMode = false;
 let pinnedOnTop = false;
 let savedFullSize = null;
 let savedHistoryHeight = null;
-const NO_HISTORY_HEIGHT = 204;
+const NO_HISTORY_HEIGHT = 210;
 
 async function syncHistoryWindowHeight(showHistory) {
   if (!invoke || compactMode || !$("#settings").hidden) return;

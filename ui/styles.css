@@ -61,7 +61,7 @@ footer { flex-shrink: 0; border-top: 1px solid var(--line); color: var(--muted);
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; padding: 8px 6px 6px 10px; }
 #settings { width: 100%; max-width: 900px; margin-inline: auto; flex: none; padding-right: 4px; }
-#dictation { display: flex; flex-direction: row; align-items: stretch; flex: 1; min-height: 180px; overflow: hidden; gap: 6px; }
+#dictation { display: flex; flex-direction: row; align-items: stretch; flex: 1; min-height: 0; overflow: hidden; gap: 6px; }
 .dictation-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
 #transcript-text { width: 100%; min-height: 6em; resize: none; overflow-y: auto; padding: 0; background: none; border: 0; color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.5; }
 #transcript-text:focus { outline: none; }
@@ -99,7 +99,7 @@ select:hover, input:hover { border-color: var(--input-hover); }
 .history-text { grid-column: 2 / -1; margin: 2px 0 4px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* Active composer pinned at top of the left column. */
 .active-transcript { flex: 0 0 124px; min-width: 0; overflow: hidden; }
-.active-transcript:has(+ #history-panel[hidden]) { flex: 1 1 auto; min-height: 124px; }
+.active-transcript:has(+ #history-panel[hidden]) { flex: 1 1 0; min-height: 0; }
 .active-transcript .transcript-body { min-height: 0; height: 100%; }
 .active-transcript #transcript-text { flex: 1; min-height: 0; height: auto; }
 .active-transcript .transcript-actions { flex-shrink: 0; }
