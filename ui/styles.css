@@ -46,9 +46,9 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
-header, footer { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
+header, footer { display: flex; align-items: center; gap: 10px; padding: 6px 10px; }
 header { border-bottom: 1px solid var(--line); flex-shrink: 0; justify-content: space-between; }
-footer { flex-shrink: 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; padding: 5px 14px; min-height: 24px; }
+footer { flex-shrink: 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; padding: 4px 10px; min-height: 22px; }
 .header-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .header-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 #loaded-model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
@@ -59,9 +59,10 @@ footer { flex-shrink: 0; border-top: 1px solid var(--line); color: var(--muted);
 #state-label.warn { background: var(--warn); box-shadow: 0 0 0 2px rgb(251 191 36 / 18%); }
 #state-label.bad { background: var(--bad); box-shadow: 0 0 0 2px rgb(240 113 120 / 22%); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; padding: 10px 14px 6px; }
-#settings { width: 100%; max-width: 900px; margin-inline: auto; flex: none; }
-#dictation { display: flex; flex-direction: column; flex: 1; min-height: 180px; overflow: hidden; gap: 8px; }
+main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; padding: 8px 6px 6px 10px; }
+#settings { width: 100%; max-width: 900px; margin-inline: auto; flex: none; padding-right: 4px; }
+#dictation { display: flex; flex-direction: row; align-items: stretch; flex: 1; min-height: 180px; overflow: hidden; gap: 6px; }
+.dictation-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
 #transcript-text { width: 100%; min-height: 6em; resize: none; overflow-y: auto; padding: 0; background: none; border: 0; color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.5; }
 #transcript-text:focus { outline: none; }
 #transcript-text::placeholder { color: var(--muted); }
@@ -96,16 +97,15 @@ select:hover, input:hover { border-color: var(--input-hover); }
 .history-bubble .transcript-actions { min-height: 24px; opacity: 0; transition: opacity .12s ease; }
 .history-bubble:hover .transcript-actions, .history-bubble:focus-within .transcript-actions { opacity: 1; }
 .history-text { grid-column: 2 / -1; margin: 2px 0 4px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-/* Top composer row: active transcript on the left, camera-style vertical rail on the right. */
-.composer-row { display: flex; align-items: stretch; gap: 8px; flex-shrink: 0; height: 124px; }
-.active-transcript { flex: 1; min-width: 0; height: 100%; overflow: hidden; }
+/* Active composer pinned at top of the left column. */
+.active-transcript { flex: 0 0 124px; min-width: 0; overflow: hidden; }
 .active-transcript .transcript-body { min-height: 0; height: 100%; }
 .active-transcript #transcript-text { flex: 1; min-height: 0; height: auto; }
 .active-transcript .transcript-actions { flex-shrink: 0; }
 #cancel { margin-right: auto; }
 
-/* Right-side vertical control rail: history on top, centered mic, copy on bottom. */
-.composer-rail { display: flex; flex-direction: column; align-items: center; justify-content: space-between; width: 44px; flex-shrink: 0; padding: 5px 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+/* Borderless right-side control rail vertically centered over the full height. */
+.composer-rail { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; width: 38px; flex-shrink: 0; padding: 0; background: none; border: 0; }
 .rail-button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); transition: background .12s ease, color .12s ease; }
 .rail-button svg { width: 15px; height: 15px; }
 .rail-button:hover:not(:disabled) { background: var(--control); color: var(--text); }
@@ -125,16 +125,15 @@ select:hover, input:hover { border-color: var(--input-hover); }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 
 /* Compact / floating fixture mode: minimal height, essentials only. */
-body.compact header { padding: 4px 10px; }
+body.compact header { padding: 4px 8px; }
 body.compact #loaded-model, body.compact #history-panel, body.compact #timestamp { display: none !important; }
-body.compact main { padding: 6px 10px 4px; }
+body.compact main { padding: 5px 4px 4px 8px; }
 body.compact #dictation { min-height: 0; gap: 4px; }
-body.compact .composer-row { height: 96px; gap: 6px; }
-body.compact .active-transcript { padding: 6px 9px 4px; border-radius: 10px; }
+body.compact .active-transcript { flex: 1 1 auto; min-height: 0; padding: 6px 9px 4px; border-radius: 10px; }
 body.compact #transcript-text { font-size: 12.5px; line-height: 1.4; }
-body.compact .composer-rail { width: 40px; border-radius: 10px; padding: 3px 0; }
+body.compact .composer-rail { width: 34px; gap: 6px; }
 body.compact .record { width: 30px; height: 30px; border-radius: 9px; }
-body.compact footer { padding: 3px 10px; min-height: 0; }
+body.compact footer { padding: 3px 8px; min-height: 0; }
 
 /* One fixed row below the header, showing outstanding requirements only. */
 .setup-panel { flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 14px; border-bottom: 1px solid var(--line); background: var(--card); font-size: 11.5px; }

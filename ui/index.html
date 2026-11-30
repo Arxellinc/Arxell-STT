@@ -49,7 +49,7 @@
     </section>
     <main>
       <section id="dictation" aria-label="Dictation">
-        <div class="composer-row">
+        <div class="dictation-main">
           <div class="transcript-bubble active-transcript">
             <time id="timestamp" class="muted"></time>
             <div class="transcript-body">
@@ -69,46 +69,46 @@
               </div>
             </div>
           </div>
-          <div class="composer-rail" aria-label="Dictation controls">
-            <button id="history-toggle" class="rail-button" type="button" aria-label="Show transcription history" title="Hide history" aria-pressed="true" aria-controls="history-panel">
-              <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-                <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3.5 5v4.5H8M4.2 9.5a8 8 0 1 1-.3 5M12 7.5V12l3 1.8"/>
-              </svg>
-            </button>
-            <button id="dictate" class="record" type="button" aria-label="Start dictation" title="Start dictation" aria-pressed="false" disabled>
-              <svg viewBox="0 0 512 512" width="34" height="34" aria-hidden="true">
-                <defs>
-                  <linearGradient id="record-bg" x1="0" y1="0" x2="52" y2="512" gradientUnits="userSpaceOnUse">
-                    <stop stop-color="#A354CC"/><stop offset=".4" stop-color="#9746C3"/><stop offset=".8" stop-color="#8137B6"/><stop offset="1" stop-color="#742EB3"/>
-                  </linearGradient>
-                  <linearGradient id="record-bg-idle" x1="0" y1="0" x2="52" y2="512" gradientUnits="userSpaceOnUse">
-                    <stop stop-color="#52525b"/><stop offset=".5" stop-color="#3f3f46"/><stop offset="1" stop-color="#323238"/>
-                  </linearGradient>
-                  <linearGradient id="record-mic" x1="200" y1="68" x2="312" y2="256" gradientUnits="userSpaceOnUse">
-                    <stop stop-color="white"/><stop offset=".5" stop-color="#FFF8FF"/><stop offset="1" stop-color="#E4D4F4"/>
-                  </linearGradient>
-                  <linearGradient id="record-stand" x1="172" y1="216" x2="276" y2="452" gradientUnits="userSpaceOnUse">
-                    <stop stop-color="white"/><stop offset=".5" stop-color="#FFF8FF"/><stop offset="1" stop-color="#E4D4F4"/>
-                  </linearGradient>
-                </defs>
-                <path class="record-shell" fill="#8b5cf6" d="M132 0H384C456 0 512 60 512 128V384C512 456 456 512 384 512H132C58 512 0 456 0 384V128C0 60 60 0 132 0Z"/>
-                <path class="record-fill" fill="url(#record-bg)" d="M132 4H384C452 4 508 64 508 128V384C508 452 452 508 384 508H132C62 508 4 452 4 384V128C4 64 64 4 132 4Z"/>
-                <path fill="url(#record-mic)" d="M316 132C316 96 288 68 260 68C224 68 200 96 200 132V244C200 276 224 304 260 304C288 304 316 276 316 244V132Z"/>
-                <path d="M172 216V256C172 368 344 368 344 256V216M260 344V444M260 444H188M260 444H328" fill="none" stroke="url(#record-stand)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
-                <path d="M116 188C88 224 88 280 116 316M74 152C30 208 32 292 76 352M396 188C428 224 428 280 396 316M440 152C484 208 484 292 440 352" fill="none" opacity=".5" stroke="white" stroke-width="16" stroke-linecap="round"/>
-              </svg>
-            </button>
-            <button id="copy" class="rail-button icon-button" type="button" aria-label="Copy transcript" title="Copy" disabled>
-              <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-                <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M9 8.5V6.7c0-.9.7-1.7 1.7-1.7h6.6c.9 0 1.7.7 1.7 1.7v6.6c0 .9-.7 1.7-1.7 1.7h-1.8M6.7 9h6.6c.9 0 1.7.7 1.7 1.7v6.6c0 .9-.7 1.7-1.7 1.7H6.7c-.9 0-1.7-.7-1.7-1.7v-6.6C5 9.7 5.8 9 6.7 9Z"/>
-              </svg>
-            </button>
-          </div>
+          <section id="history-panel" aria-label="Transcription history">
+            <div id="history-list"></div>
+            <button id="history-more" type="button" hidden>Show older transcriptions</button>
+          </section>
         </div>
-        <section id="history-panel" aria-label="Transcription history">
-          <div id="history-list"></div>
-          <button id="history-more" type="button" hidden>Show older transcriptions</button>
-        </section>
+        <div class="composer-rail" aria-label="Dictation controls">
+          <button id="history-toggle" class="rail-button" type="button" aria-label="Show transcription history" title="Hide history" aria-pressed="true" aria-controls="history-panel">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3.5 5v4.5H8M4.2 9.5a8 8 0 1 1-.3 5M12 7.5V12l3 1.8"/>
+            </svg>
+          </button>
+          <button id="dictate" class="record" type="button" aria-label="Start dictation" title="Start dictation" aria-pressed="false" disabled>
+            <svg viewBox="0 0 512 512" width="34" height="34" aria-hidden="true">
+              <defs>
+                <linearGradient id="record-bg" x1="0" y1="0" x2="52" y2="512" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#A354CC"/><stop offset=".4" stop-color="#9746C3"/><stop offset=".8" stop-color="#8137B6"/><stop offset="1" stop-color="#742EB3"/>
+                </linearGradient>
+                <linearGradient id="record-bg-idle" x1="0" y1="0" x2="52" y2="512" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#52525b"/><stop offset=".5" stop-color="#3f3f46"/><stop offset="1" stop-color="#323238"/>
+                </linearGradient>
+                <linearGradient id="record-mic" x1="200" y1="68" x2="312" y2="256" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="white"/><stop offset=".5" stop-color="#FFF8FF"/><stop offset="1" stop-color="#E4D4F4"/>
+                </linearGradient>
+                <linearGradient id="record-stand" x1="172" y1="216" x2="276" y2="452" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="white"/><stop offset=".5" stop-color="#FFF8FF"/><stop offset="1" stop-color="#E4D4F4"/>
+                </linearGradient>
+              </defs>
+              <path class="record-shell" fill="#8b5cf6" d="M132 0H384C456 0 512 60 512 128V384C512 456 456 512 384 512H132C58 512 0 456 0 384V128C0 60 60 0 132 0Z"/>
+              <path class="record-fill" fill="url(#record-bg)" d="M132 4H384C452 4 508 64 508 128V384C508 452 452 508 384 508H132C62 508 4 452 4 384V128C4 64 64 4 132 4Z"/>
+              <path fill="url(#record-mic)" d="M316 132C316 96 288 68 260 68C224 68 200 96 200 132V244C200 276 224 304 260 304C288 304 316 276 316 244V132Z"/>
+              <path d="M172 216V256C172 368 344 368 344 256V216M260 344V444M260 444H188M260 444H328" fill="none" stroke="url(#record-stand)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M116 188C88 224 88 280 116 316M74 152C30 208 32 292 76 352M396 188C428 224 428 280 396 316M440 152C484 208 484 292 440 352" fill="none" opacity=".5" stroke="white" stroke-width="16" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <button id="copy" class="rail-button icon-button" type="button" aria-label="Copy transcript" title="Copy" disabled>
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M9 8.5V6.7c0-.9.7-1.7 1.7-1.7h6.6c.9 0 1.7.7 1.7 1.7v6.6c0 .9-.7 1.7-1.7 1.7h-1.8M6.7 9h6.6c.9 0 1.7.7 1.7 1.7v6.6c0 .9-.7 1.7-1.7 1.7H6.7c-.9 0-1.7-.7-1.7-1.7v-6.6C5 9.7 5.8 9 6.7 9Z"/>
+            </svg>
+          </button>
+        </div>
       </section>
       <section id="settings" hidden aria-label="Settings">
         <form id="settings-form">
