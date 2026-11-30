@@ -989,11 +989,9 @@ async function renderHistory(follow = false) {
   if (generation !== historyRender) return;
   const host = $("#history-list");
   const panel = $("#history-panel");
-  const bottom = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 30;
-  const oldHeight = panel.scrollHeight;
   const oldTop = panel.scrollTop;
   const fragment = document.createDocumentFragment();
-  for (const entry of entries) {
+  for (const entry of [...entries].reverse()) {
     const card = document.createElement("article");
     card.className = "transcript-bubble history-bubble";
     const time = document.createElement("time");
@@ -1042,8 +1040,8 @@ async function renderHistory(follow = false) {
   }
   host.replaceChildren(fragment);
   $("#history-more").hidden = !hasMore;
-  if (follow || bottom) panel.scrollTop = panel.scrollHeight;
-  else panel.scrollTop = oldTop + panel.scrollHeight - oldHeight;
+  if (follow) panel.scrollTop = 0;
+  else panel.scrollTop = oldTop;
   controls();
 }
 

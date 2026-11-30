@@ -99,7 +99,7 @@ SCRIPT = r"""
   const record = $('#dictate').getBoundingClientRect();
   const textarea = $('#transcript-text');
   check(textarea.clientHeight >= parseFloat(getComputedStyle(textarea).lineHeight) * 4 - 1, 'at least four active lines');
-  check(current.bottom <= record.top && record.bottom <= innerHeight, 'active text and record stay visible');
+  check(current.right <= record.left && record.top >= 0 && record.bottom <= innerHeight, 'active text and right-rail record stay visible');
   check(textarea.scrollHeight > textarea.clientHeight, 'long active text scrolls inside its pinned card');
   const top = current.top;
   $('#history-panel').scrollTop = 0;
