@@ -26,6 +26,7 @@ const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE: &str = "org.a11y.atspi.EditableText";
 
 // AT-SPI state bits in the first word returned by Accessible.GetState.
+const ACTIVE: u32 = 1 << 1;
 const DEFUNCT: u32 = 1 << 6;
 const EDITABLE_STATE: u32 = 1 << 7;
 const ENABLED: u32 = 1 << 8;
@@ -41,6 +42,8 @@ pub struct Destination {
     pid: u32,
     failed: bool,
     terminal: bool,
+    window_fallback: bool,
+    compositor_fallback: bool,
     keyboard_input: bool,
     keyboard: Option<Arc<super::portal::Session>>,
 }
@@ -199,6 +202,8 @@ impl Destination {
         }
         let mut seen = HashSet::new();
         let mut last_refusal = None;
+        let mut hard_refusal = None;
+        let mut active_window_candidate: Option<Object> = None;
         let deadline = Instant::now() + Duration::from_secs(2);
         while let Some(object) = queue.pop_front() {
             if Instant::now() > deadline || seen.len() >= 512 {
@@ -212,15 +217,24 @@ impl Destination {
             };
             let state: Vec<u32> = accessible.call("GetState", &()).unwrap_or_default();
             let role: String = accessible.call("GetRoleName", &()).unwrap_or_default();
-            if matches!(role.as_str(), "frame" | "window" | "dialog")
-                && state.first().copied().unwrap_or(0) & (1 << 1) == 0
-            {
-                continue; // Do not search every widget in inactive applications.
+            if matches!(role.as_str(), "frame" | "window" | "dialog") {
+                if state.first().copied().unwrap_or(0) & ACTIVE == 0 {
+                    continue; // Do not search every widget in inactive applications.
+                }
+                if active_window_candidate.is_none() {
+                    active_window_candidate = Some(object.clone());
+                }
             }
             if state.first().is_some_and(|s| s & FOCUSED != 0) {
                 let terminal = match writable(&connection, &object, allow_terminal) {
                     Ok(terminal) => terminal,
                     Err(error) => {
+                        if !safe_role(&role)
+                            || error.contains("Secure or unverified")
+                            || error.contains("Enable terminal typing")
+                        {
+                            hard_refusal = Some(error.clone());
+                        }
                         last_refusal = Some(error);
                         continue;
                     }
@@ -272,6 +286,8 @@ impl Destination {
                         pid,
                         failed: false,
                         terminal: true,
+                        window_fallback: false,
+                        compositor_fallback: false,
                         keyboard_input: true,
                         keyboard,
                     });
@@ -327,6 +343,8 @@ impl Destination {
                     pid,
                     failed: false,
                     terminal: false,
+                    window_fallback: false,
+                    compositor_fallback: false,
                     keyboard_input,
                     keyboard,
                 });
@@ -339,6 +357,118 @@ impl Destination {
                         .take(512usize.saturating_sub(seen.len() + queue.len())),
                 );
             }
+        }
+        if let Some(error) = hard_refusal {
+            return Err(error);
+        }
+        // Web/canvas editors (e.g. Google Docs) and Electron apps (e.g. VS Code /
+        // Antigravity) often do not expose verifiable AT-SPI editable text.
+        // On Wayland, fall back to the user-authorized EIS keyboard bound to
+        // the active same-UID non-Arxell window, still refusing password fields.
+        let active_window_candidate = active_window_candidate.or_else(focus::active_window);
+        if super::portal::wayland()
+            && let Some(window_obj) = active_window_candidate
+        {
+            let window_active = proxy(&connection, &window_obj, ACCESSIBLE)
+                .ok()
+                .is_some_and(|accessible| {
+                    let state: Vec<u32> = accessible.call("GetState", &()).unwrap_or_default();
+                    let role: String = accessible.call("GetRoleName", &()).unwrap_or_default();
+                    matches!(role.as_str(), "frame" | "window" | "dialog")
+                        && state.first().copied().unwrap_or(0) & (ACTIVE | DEFUNCT) == ACTIVE
+                });
+            if window_active {
+                let dbus = Proxy::new(
+                    &connection,
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                )
+                .map_err(|e| e.to_string())?;
+                let pid: u32 = dbus
+                    .call("GetConnectionUnixProcessID", &(window_obj.0.as_str(),))
+                    .map_err(|e| e.to_string())?;
+                if pid == std::process::id() {
+                    return Err(
+                        "Use the global shortcut while the destination field is focused.".into(),
+                    );
+                }
+                use std::os::unix::fs::MetadataExt;
+                let owner = std::fs::metadata(format!("/proc/{pid}"))
+                    .map_err(|e| e.to_string())?
+                    .uid();
+                let own_uid = std::fs::metadata("/proc/self")
+                    .map_err(|e| e.to_string())?
+                    .uid();
+                if owner != own_uid {
+                    return Err("Privileged or foreign-user destination refused.".into());
+                }
+                if let Some(focused_obj) = focus::current()
+                    && let Ok(focused) = proxy(&connection, &focused_obj, ACCESSIBLE)
+                    && let Ok(focused_role) = focused.call::<_, _, String>("GetRoleName", &())
+                    && !safe_role(&focused_role)
+                {
+                    return Err("Secure or unverified destination refused.".into());
+                }
+                let keyboard = Some(super::portal::keyboard()?);
+                drop(dbus);
+                crate::app::trace(format_args!(
+                    "desktop target keyboard_input=true window_fallback=true"
+                ));
+                return Ok(Self {
+                    connection,
+                    object: window_obj,
+                    expected: String::new(),
+                    caret: 0,
+                    pid,
+                    failed: false,
+                    terminal: false,
+                    window_fallback: true,
+                    compositor_fallback: false,
+                    keyboard_input: true,
+                    keyboard,
+                });
+            }
+        }
+        // Sandboxed Wayland apps (e.g. Snap Firefox, Flatpak browsers) may not
+        // appear on the host AT-SPI bus at all. When Wayland keyboard consent
+        // is active and Arxell itself is not focused, stream safe printable
+        // text via the compositor's focused surface and stop on focus changes.
+        if super::portal::wayland() {
+            if super::app_focused() {
+                return Err(
+                    "Use the global shortcut while the destination field is focused.".into(),
+                );
+            }
+            if let Some(focused_obj) = focus::current()
+                && let Ok(focused) = proxy(&connection, &focused_obj, ACCESSIBLE)
+                && let Ok(focused_role) = focused.call::<_, _, String>("GetRoleName", &())
+                && !safe_role(&focused_role)
+            {
+                return Err("Secure or unverified destination refused.".into());
+            }
+            let keyboard = Some(super::portal::keyboard()?);
+            let root = (
+                "org.a11y.atspi.Registry".to_string(),
+                OwnedObjectPath::try_from("/org/a11y/atspi/accessible/root")
+                    .map_err(|e| e.to_string())?,
+            );
+            crate::app::trace(format_args!(
+                "desktop target keyboard_input=true compositor_fallback=true"
+            ));
+            return Ok(Self {
+                connection,
+                object: root,
+                expected: String::new(),
+                caret: 0,
+                pid: 0,
+                failed: false,
+                terminal: false,
+                window_fallback: false,
+                compositor_fallback: true,
+                keyboard_input: true,
+                keyboard,
+            });
         }
         Err(last_refusal.unwrap_or_else(|| {
             "No focused editable field or supported terminal was exposed by the destination.".into()
@@ -366,6 +496,44 @@ impl Destination {
     fn check_expected(&self, expected: &str, expected_caret: i32) -> Result<(), String> {
         if self.failed {
             return Err("Destination delivery has already stopped.".into());
+        }
+        if self.compositor_fallback {
+            if super::app_focused() {
+                return Err("Arxell became focused; desktop typing stopped.".into());
+            }
+            if let Some(win) = focus::active_window()
+                && let Ok(accessible) = proxy(&self.connection, &win, ACCESSIBLE)
+                && accessible
+                    .call::<_, _, Vec<u32>>("GetState", &())
+                    .is_ok_and(|s| s.first().copied().unwrap_or(0) & (ACTIVE | DEFUNCT) == ACTIVE)
+            {
+                return Err("Destination window changed; delivery stopped.".into());
+            }
+            if let Some(focused_obj) = focus::current()
+                && let Ok(focused) = proxy(&self.connection, &focused_obj, ACCESSIBLE)
+                && let Ok(focused_role) = focused.call::<_, _, String>("GetRoleName", &())
+                && !safe_role(&focused_role)
+            {
+                return Err("Secure or unverified destination refused.".into());
+            }
+            return Ok(());
+        }
+        if self.window_fallback {
+            let accessible = proxy(&self.connection, &self.object, ACCESSIBLE)?;
+            let state: Vec<u32> = accessible
+                .call("GetState", &())
+                .map_err(|e| e.to_string())?;
+            if state.first().copied().unwrap_or(0) & (ACTIVE | DEFUNCT) != ACTIVE {
+                return Err("Destination window is no longer active.".into());
+            }
+            if let Some(focused_obj) = focus::current()
+                && let Ok(focused) = proxy(&self.connection, &focused_obj, ACCESSIBLE)
+                && let Ok(focused_role) = focused.call::<_, _, String>("GetRoleName", &())
+                && !safe_role(&focused_role)
+            {
+                return Err("Secure or unverified destination refused.".into());
+            }
+            return Ok(());
         }
         let terminal = writable(&self.connection, &self.object, self.terminal)?;
         if terminal != self.terminal {
@@ -424,12 +592,18 @@ impl Destination {
                 .map_err(|e| e.to_string())?;
             // A text field nested in a terminal still has to pass the ordinary
             // editable-field check. Apply the exception only to the terminal itself.
-            let focused = has_input_focus(&states, false)
-                || (self.terminal
-                    && has_input_focus(&states, true)
-                    && accessible
-                        .call::<_, _, String>("GetRoleName", &())
-                        .is_ok_and(|role| role == "terminal"));
+            let focused = if self.compositor_fallback {
+                !super::app_focused()
+            } else if self.window_fallback {
+                states.first().copied().unwrap_or(0) & (ACTIVE | DEFUNCT) == ACTIVE
+            } else {
+                has_input_focus(&states, false)
+                    || (self.terminal
+                        && has_input_focus(&states, true)
+                        && accessible
+                            .call::<_, _, String>("GetRoleName", &())
+                            .is_ok_and(|role| role == "terminal"))
+            };
             if !focused {
                 return Err("Destination focus changed during typing.".into());
             }
@@ -481,7 +655,7 @@ impl Destination {
     pub fn insert(&mut self, value: &str, cancel: &AtomicBool) -> Result<(), String> {
         let result = (|| {
             self.check()?;
-            if self.terminal {
+            if self.terminal || self.window_fallback || self.compositor_fallback {
                 return self.type_text(value, cancel);
             }
             let normalized;
@@ -534,8 +708,8 @@ impl Destination {
     }
 
     pub fn activate(&mut self) -> Result<(), String> {
-        if self.terminal {
-            return Err("Terminal submission is disabled. Press Enter yourself.".into());
+        if self.terminal || self.window_fallback || self.compositor_fallback {
+            return Err("Automatic submission is disabled for keyboard-only destinations. Press Enter yourself.".into());
         }
         self.check()?;
         self.failed = true;

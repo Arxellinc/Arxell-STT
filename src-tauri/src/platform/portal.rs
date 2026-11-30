@@ -20,6 +20,71 @@ pub const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
 pub const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 static TOKENS: AtomicU64 = AtomicU64::new(1);
 static KEYBOARD: Mutex<Option<Arc<Session>>> = Mutex::new(None);
+static CONFIG_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+pub fn set_config_dir(dir: std::path::PathBuf) {
+    if let Ok(mut slot) = CONFIG_DIR.lock() {
+        *slot = Some(dir);
+    }
+}
+
+fn restore_token_path() -> Option<std::path::PathBuf> {
+    CONFIG_DIR
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .map(|dir| dir.join("wayland-keyboard-token"))
+}
+
+fn load_restore_token() -> Option<String> {
+    let path = restore_token_path()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn save_restore_token(value: &str) {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return;
+    }
+    let Some(path) = restore_token_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("tmp.{}", token()));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(trimmed.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &path)
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn clear_restore_token() {
+    if let Some(path) = restore_token_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub fn has_saved_keyboard_token() -> bool {
+    load_restore_token().is_some()
+}
 
 pub fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -386,33 +451,56 @@ pub fn prepare_keyboard_with_parent(parent: &str) -> Result<(), String> {
         stale.close();
     }
     let mut session = create_session(REMOTE)?;
+    let saved_token = load_restore_token();
     let handle = token();
-    let options = HashMap::from([
+    let mut select_options = HashMap::from([
         ("handle_token", Value::from(handle.as_str())),
         ("types", Value::from(1u32)),
+        // Persist consent until explicitly revoked by the user in desktop settings.
+        ("persist_mode", Value::from(2u32)),
     ]);
+    if let Some(ref saved) = saved_token {
+        select_options.insert("restore_token", Value::from(saved.as_str()));
+    }
     request(
         &session.connection,
         REMOTE,
         "SelectDevices",
         &handle,
-        &(&session.path, options),
+        &(&session.path, select_options),
     )?;
     let handle = token();
     let options = HashMap::from([("handle_token", Value::from(handle.as_str()))]);
-    let response = request(
+    let response = match request(
         &session.connection,
         REMOTE,
         "Start",
         &handle,
         &(&session.path, parent, options),
-    )?;
+    ) {
+        Ok(resp) => resp,
+        Err(err) => {
+            if saved_token.is_some() {
+                clear_restore_token();
+            }
+            return Err(err);
+        }
+    };
     let devices: u32 = response
         .get("devices")
         .and_then(|v| v.try_into().ok())
         .unwrap_or(0);
     if devices & 1 == 0 {
+        if saved_token.is_some() {
+            clear_restore_token();
+        }
         return Err("The desktop did not authorize keyboard access.".into());
+    }
+    if let Some(new_token) = response
+        .get("restore_token")
+        .and_then(|v| <&str>::try_from(v).ok())
+    {
+        save_restore_token(new_token);
     }
     // Prefer the portal's EIS keyboard: it supplies actual modifier state
     // even if the GlobalShortcuts portal misses a chord's release.

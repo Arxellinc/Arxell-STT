@@ -1,4 +1,16 @@
 //! Platform-specific focus verification and text-only delivery.
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static APP_FOCUSED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_app_focused(focused: bool) {
+    APP_FOCUSED.store(focused, Ordering::Release);
+}
+
+pub fn app_focused() -> bool {
+    APP_FOCUSED.load(Ordering::Acquire)
+}
+
 #[cfg(target_os = "linux")]
 mod eis_keyboard;
 #[cfg(target_os = "linux")]
@@ -95,6 +107,69 @@ pub fn set_x11_keyboard(enabled: bool) {
     x11_type::set_consent(enabled);
     #[cfg(not(target_os = "linux"))]
     let _ = enabled;
+}
+
+pub fn notify_delivery_failure(_summary: &str, _detail: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let summary = format!("Arxell Speak — {_summary}");
+        let body = _detail.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("desktop-notify".into())
+            .spawn(move || {
+                use std::collections::HashMap;
+                use std::time::Duration;
+                use zbus::blocking::{Proxy, connection::Builder};
+                use zbus::zvariant::Value;
+                let Ok(conn) = Builder::session()
+                    .and_then(|b| b.method_timeout(Duration::from_millis(500)).build())
+                else {
+                    return;
+                };
+                let Ok(proxy) = Proxy::new(
+                    &conn,
+                    "org.freedesktop.Notifications",
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                ) else {
+                    return;
+                };
+                let actions: Vec<&str> = Vec::new();
+                let hints: HashMap<&str, Value<'_>> = HashMap::new();
+                let _: Result<u32, _> = proxy.call(
+                    "Notify",
+                    &(
+                        "Arxell Speak",
+                        0u32,
+                        "dialog-warning",
+                        summary.as_str(),
+                        body.as_str(),
+                        actions,
+                        hints,
+                        6000i32,
+                    ),
+                );
+            });
+    }
+}
+
+pub fn set_config_dir(_dir: std::path::PathBuf) {
+    #[cfg(target_os = "linux")]
+    portal::set_config_dir(_dir);
+}
+
+pub fn try_restore_keyboard() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if portal::wayland() && !portal::keyboard_ready() && portal::has_saved_keyboard_token() {
+            return portal::prepare_keyboard_with_parent("").is_ok();
+        }
+        portal::keyboard_ready()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 pub fn initialize_desktop() -> Result<(), String> {

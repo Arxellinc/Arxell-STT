@@ -908,8 +908,14 @@ pub(crate) fn emit(app: &AppHandle, event: SessionEvent) {
                 crate::indicator::update(app, state);
             }
         }
-        SessionEvent::DeliveryFailure { .. } => {
-            crate::indicator::update(app, "desktop typing stopped · transcript retained")
+        SessionEvent::DeliveryFailure { failure } => {
+            crate::indicator::update(app, "desktop typing stopped · transcript retained");
+            let focused = app
+                .get_webview_window("main")
+                .is_some_and(|window| window.is_focused().unwrap_or(false));
+            if !focused {
+                crate::platform::notify_delivery_failure(failure.message, &failure.detail);
+            }
         }
         _ => {}
     }

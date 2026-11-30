@@ -406,6 +406,22 @@ function message(text = "", error = false) {
 function showDeliveryFailure(failure = null) {
   deliveryFailure = failure;
   message();
+  const panel = $("#delivery-panel");
+  const text = $("#delivery-message");
+  const grant = $("#delivery-grant-access");
+  if (!panel || !text) return;
+  if (!failure) {
+    panel.hidden = true;
+    text.textContent = "";
+    if (grant) grant.hidden = true;
+    return;
+  }
+  text.textContent = failure.detail ? `${failure.message} ${failure.detail}` : failure.message;
+  if (grant) {
+    grant.hidden = !/grant (keyboard )?access|keyboard access/i.test(failure.detail || "");
+    grant.disabled = false;
+  }
+  panel.hidden = false;
 }
 function state(label, kind = "") {
   const light = $("#state-label");
@@ -805,6 +821,22 @@ $("#desktop-permission").addEventListener("click", (event) => action(async () =>
     await flushSettings();
     message("Requesting keyboard access. Complete the system dialog if one appears.");
     const status = await invoke("prepare_desktop");
+    if (status.keyboard_ready) showDeliveryFailure();
+    message(status.keyboard_ready ? "Keyboard access granted." : status.message);
+  } finally {
+    button.disabled = false;
+    await permissionSetup.refresh();
+  }
+}));
+$("#delivery-grant-access")?.addEventListener("click", (event) => action(async () => {
+  const button = event.currentTarget;
+  if (button.disabled || permissionSetup.busy) return;
+  button.disabled = true;
+  try {
+    await flushSettings();
+    message("Requesting keyboard access. Complete the system dialog if one appears.");
+    const status = await invoke("prepare_desktop");
+    if (status.keyboard_ready) showDeliveryFailure();
     message(status.keyboard_ready ? "Keyboard access granted." : status.message);
   } finally {
     button.disabled = false;

@@ -17,18 +17,46 @@ use zbus::{
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 static FOCUSED: Mutex<Option<(String, zbus::zvariant::OwnedObjectPath)>> = Mutex::new(None);
+static ACTIVE_WINDOW: Mutex<Option<(String, zbus::zvariant::OwnedObjectPath)>> = Mutex::new(None);
 
 pub(super) fn current() -> Option<(String, zbus::zvariant::OwnedObjectPath)> {
     FOCUSED.lock().ok().and_then(|value| value.clone())
 }
 
+pub(super) fn active_window() -> Option<(String, zbus::zvariant::OwnedObjectPath)> {
+    ACTIVE_WINDOW.lock().ok().and_then(|value| value.clone())
+}
+
 fn observe(message: &zbus::Message) {
-    let Some((object, enabled)) = focus_event(message) else {
-        return;
-    };
-    if let Ok(mut focused) = FOCUSED.lock() {
+    if let Some((object, enabled)) = focus_event(message)
+        && let Ok(mut focused) = FOCUSED.lock()
+    {
         update_focus(&mut focused, object, enabled);
     }
+    if let Some((object, active)) = window_event(message)
+        && let Ok(mut window) = ACTIVE_WINDOW.lock()
+    {
+        update_focus(&mut window, object, active);
+    }
+}
+
+fn window_event(
+    message: &zbus::Message,
+) -> Option<((String, zbus::zvariant::OwnedObjectPath), bool)> {
+    let header = message.header();
+    let interface = header.interface().map(|v| v.as_str()).unwrap_or("");
+    let member = header.member().map(|v| v.as_str()).unwrap_or("");
+    if interface != "org.a11y.atspi.Event.Window" {
+        return None;
+    }
+    let active = match member {
+        "Activate" => true,
+        "Deactivate" | "Destroy" => false,
+        _ => return None,
+    };
+    let (sender, path) = (header.sender()?, header.path()?);
+    let object = (sender.as_str().to_owned(), path.to_owned().into());
+    Some((object, active))
 }
 
 fn focus_event(
@@ -82,6 +110,9 @@ pub fn start() -> Result<(), String> {
             STARTED.store(false, Ordering::Release);
             if let Ok(mut focused) = FOCUSED.lock() {
                 *focused = None;
+            }
+            if let Ok(mut window) = ACTIVE_WINDOW.lock() {
+                *window = None;
             }
         });
     if let Err(error) = spawned {
@@ -176,5 +207,31 @@ mod tests {
         assert_eq!(focus, Some("second"));
         super::update_focus(&mut focus, "second", false);
         assert_eq!(focus, None);
+    }
+    #[test]
+    fn window_activate_and_deactivate_track_active_window() {
+        use zbus::zvariant::OwnedObjectPath;
+        let activate = zbus::Message::signal("/win/1", "org.a11y.atspi.Event.Window", "Activate")
+            .unwrap()
+            .sender(":1.55")
+            .unwrap()
+            .build(&())
+            .unwrap();
+        let deactivate =
+            zbus::Message::signal("/win/1", "org.a11y.atspi.Event.Window", "Deactivate")
+                .unwrap()
+                .sender(":1.55")
+                .unwrap()
+                .build(&())
+                .unwrap();
+        let expected = (
+            ":1.55".to_string(),
+            OwnedObjectPath::try_from("/win/1").unwrap(),
+        );
+        assert_eq!(
+            super::window_event(&activate),
+            Some((expected.clone(), true))
+        );
+        assert_eq!(super::window_event(&deactivate), Some((expected, false)));
     }
 }

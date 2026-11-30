@@ -40,11 +40,19 @@ pub fn run() {
         .plugin(instance::plugin(command))
         .manage(app::AppState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .on_window_event(|_, event| {
+            if let tauri::WindowEvent::Focused(focused) = event {
+                platform::set_app_focused(*focused);
+            }
+        })
         .setup(move |app| {
             let handle = app.handle();
             app::trace(format_args!("startup version={} build={}", app::VERSION, app::BUILD_ID));
             let state = app.state::<app::AppState>();
             let path = ui::settings_path(handle)?;
+            if let Some(config_dir) = path.parent() {
+                platform::set_config_dir(config_dir.to_path_buf());
+            }
             let (mut settings, migrated) = match settings::Settings::load_with_migration(&path) {
                 Ok(loaded) => loaded,
                 Err(error) => {
@@ -67,8 +75,24 @@ pub fn run() {
                 // Keep the configured feature required: failed authorization
                 // must not silently turn it off and allow a false Ready state.
             }
-            if settings.advanced.desktop_enabled && let Err(error) = platform::initialize_desktop() {
-                eprintln!("arxell: desktop accessibility setup failed: {error}");
+            if settings.advanced.desktop_enabled {
+                if let Err(error) = platform::initialize_desktop() {
+                    eprintln!("arxell: desktop accessibility setup failed: {error}");
+                } else {
+                    let restore_handle = handle.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("keyboard-restore".into())
+                        .spawn(move || {
+                            if platform::try_restore_keyboard() {
+                                let state = restore_handle.state::<app::AppState>();
+                                if let Ok(mut checks) = state.setup_checks.lock() {
+                                    checks.desktop_verified = true;
+                                    checks.desktop_error = None;
+                                }
+                                let _ = restore_handle.emit("setup-changed", ());
+                            }
+                        });
+                }
             }
             if settings.advanced.api_enabled {
                 match host_api::ApiServer::start(handle.clone(), settings.clone()) {
