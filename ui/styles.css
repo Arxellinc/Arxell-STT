@@ -99,6 +99,7 @@ select:hover, input:hover { border-color: var(--input-hover); }
 .history-text { grid-column: 2 / -1; margin: 2px 0 4px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 /* Active composer pinned at top of the left column. */
 .active-transcript { flex: 0 0 124px; min-width: 0; overflow: hidden; }
+.active-transcript:has(+ #history-panel[hidden]) { flex: 1 1 auto; min-height: 124px; }
 .active-transcript .transcript-body { min-height: 0; height: 100%; }
 .active-transcript #transcript-text { flex: 1; min-height: 0; height: auto; }
 .active-transcript .transcript-actions { flex-shrink: 0; }

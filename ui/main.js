@@ -688,6 +688,24 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) recov
 let compactMode = false;
 let pinnedOnTop = false;
 let savedFullSize = null;
+let savedHistoryHeight = null;
+const NO_HISTORY_HEIGHT = 204;
+
+async function syncHistoryWindowHeight(showHistory) {
+  if (!invoke || compactMode || !$("#settings").hidden) return;
+  const width = Math.max(window.innerWidth || 720, 360);
+  try {
+    if (!showHistory) {
+      if ((window.innerHeight || 0) > NO_HISTORY_HEIGHT + 40) {
+        savedHistoryHeight = window.innerHeight;
+      }
+      await invoke("set_window_size", { width, height: NO_HISTORY_HEIGHT });
+    } else {
+      const height = Math.max(savedHistoryHeight || 520, 360);
+      await invoke("set_window_size", { width, height });
+    }
+  } catch { /* ignore in browser preview or unsupported WM */ }
+}
 
 async function applyCompactMode(enabled, resize = true) {
   compactMode = Boolean(enabled);
@@ -741,7 +759,14 @@ $("#settings-toggle").addEventListener("click", () => {
   $("#settings").hidden = !opening;
   $("#dictation").hidden = opening;
   $("#settings-toggle").setAttribute("aria-expanded", String(opening));
-  if (opening) return;
+  if (opening) {
+    if (!historyVisible && invoke) {
+      const width = Math.max(window.innerWidth || 720, 480);
+      invoke("set_window_size", { width, height: Math.max(savedHistoryHeight || 520, 440) }).catch(() => {});
+    }
+    return;
+  }
+  if (!historyVisible && !compactMode) syncHistoryWindowHeight(false);
   resizeTranscript();
   action(flushSettings);
 });
@@ -968,15 +993,16 @@ function beginTranscript(id) {
   resumingCurrent = false;
   resizeTranscript();
 }
-function updateHistoryVisibility() {
+function updateHistoryVisibility(resize = false) {
   $("#history-panel").hidden = !historyVisible;
   $("#history-toggle").setAttribute("aria-pressed", String(historyVisible));
   $("#history-toggle").title = historyVisible ? "Hide history" : "Show history";
+  if (resize) syncHistoryWindowHeight(historyVisible);
   resizeTranscript();
 }
 $("#history-toggle").addEventListener("click", () => {
   historyVisible = !historyVisible;
-  updateHistoryVisibility();
+  updateHistoryVisibility(true);
   if (configuration && !active) scheduleSave();
 });
 $("#history-more").addEventListener("click", () => {
@@ -1120,7 +1146,7 @@ async function init() {
     for (const { name } of microphones) field("microphone").add(new Option(name, name));
     if (configuration.microphone && !microphones.some((m) => m.name === configuration.microphone)) field("microphone").add(new Option(`${configuration.microphone} (unavailable)`, configuration.microphone));
     historyVisible = configuration.history_visible ?? true;
-    updateHistoryVisibility();
+    updateHistoryVisibility(!historyVisible);
     showSettings();
     await queueHistory(async () => {
       const draft = await loadDraft();
