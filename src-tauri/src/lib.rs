@@ -194,7 +194,9 @@ pub fn run() {
             ui::setup_permissions,
             ui::reauthorize_shortcut,
             ui::begin_shortcut_capture,
-            ui::end_shortcut_capture
+            ui::end_shortcut_capture,
+            ui::set_always_on_top,
+            ui::set_window_size
         ])
         .build(tauri::generate_context!())
         .expect("error while running Arxell Speak");

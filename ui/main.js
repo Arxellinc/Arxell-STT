@@ -685,9 +685,59 @@ $("#retry-recovery").addEventListener("click", () => recovery.retry());
 window.addEventListener("pagehide", () => recovery.flush());
 document.addEventListener("visibilitychange", () => { if (document.hidden) recovery.flush(); });
 
+let compactMode = false;
+let pinnedOnTop = false;
+let savedFullSize = null;
+
+async function applyCompactMode(enabled, resize = true) {
+  compactMode = Boolean(enabled);
+  document.body.classList.toggle("compact", compactMode);
+  const btn = $("#compact-toggle");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(compactMode));
+    btn.title = compactMode ? "Expand full view" : "Compact mode";
+  }
+  if (resize && invoke) {
+    try {
+      if (compactMode) {
+        savedFullSize = { width: Math.max(window.outerWidth || window.innerWidth, 480), height: Math.max(window.outerHeight || window.innerHeight, 360) };
+        await invoke("set_window_size", { width: 460, height: 158 });
+      } else {
+        const target = savedFullSize || { width: 720, height: 520 };
+        await invoke("set_window_size", target);
+      }
+    } catch { /* ignore in browser preview or unsupported WM */ }
+  }
+  resizeTranscript();
+}
+
+$("#compact-toggle")?.addEventListener("click", () => {
+  if (!compactMode && !$("#settings").hidden) {
+    $("#settings").hidden = true;
+    $("#dictation").hidden = false;
+    $("#settings-toggle").setAttribute("aria-expanded", "false");
+  }
+  applyCompactMode(!compactMode);
+});
+
+$("#pin-toggle")?.addEventListener("click", () => action(async () => {
+  const next = !pinnedOnTop;
+  if (invoke) {
+    pinnedOnTop = await invoke("set_always_on_top", { pinned: next });
+  } else {
+    pinnedOnTop = next;
+  }
+  const btn = $("#pin-toggle");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(pinnedOnTop));
+    btn.title = pinnedOnTop ? "Unpin from top" : "Keep on top";
+  }
+}));
+
 $("#settings-toggle").addEventListener("click", () => {
   shortcutRecorder.cancel();
   const opening = $("#settings").hidden;
+  if (opening && compactMode) applyCompactMode(false);
   $("#settings").hidden = !opening;
   $("#dictation").hidden = opening;
   $("#settings-toggle").setAttribute("aria-expanded", String(opening));

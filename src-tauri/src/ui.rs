@@ -383,6 +383,29 @@ pub fn save_transcript(app: AppHandle, text: String, filename: String) -> Result
     Ok(path.display().to_string())
 }
 
+#[tauri::command]
+pub fn set_always_on_top(app: AppHandle, pinned: bool) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable.".to_string())?;
+    window
+        .set_always_on_top(pinned)
+        .map_err(|e| e.to_string())?;
+    Ok(pinned)
+}
+
+#[tauri::command]
+pub fn set_window_size(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+    if !width.is_finite() || !height.is_finite() {
+        return Err("Invalid window dimensions.".into());
+    }
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable.".to_string())?;
+    let size = tauri::LogicalSize::new(width.clamp(340.0, 1600.0), height.clamp(120.0, 1200.0));
+    window.set_size(size).map_err(|e| e.to_string())
+}
+
 fn with_transcripts<T>(
     state: &State<'_, AppState>,
     work: impl FnOnce(&crate::store::Store) -> Result<T, String>,
