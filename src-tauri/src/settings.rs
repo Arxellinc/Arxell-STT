@@ -32,6 +32,9 @@ pub struct Settings {
     pub history_limit: u32,
     #[serde(default = "default_history_visible")]
     pub history_visible: bool,
+    /// Primary accent hue in degrees (0..=360); defaults to purple (262).
+    #[serde(default = "default_accent_hue")]
+    pub accent_hue: u16,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +51,10 @@ fn default_history_limit() -> u32 {
 
 fn default_history_visible() -> bool {
     true
+}
+
+fn default_accent_hue() -> u16 {
+    262
 }
 
 fn default_cancel_key() -> String {
@@ -67,6 +74,7 @@ impl Default for Settings {
             cancel_key: default_cancel_key(),
             history_limit: default_history_limit(),
             history_visible: default_history_visible(),
+            accent_hue: default_accent_hue(),
         }
     }
 }
@@ -102,6 +110,9 @@ impl Settings {
         }
         if ![0, 3, 5, 10, 20, 100].contains(&self.history_limit) {
             return Err("history limit must be 3, 5, 10, 20, 100 or unlimited".into());
+        }
+        if self.accent_hue > 360 {
+            return Err("accent hue must be between 0 and 360".into());
         }
         self.advanced.validate()
     }
@@ -229,17 +240,19 @@ pub struct AdvancedSettings {
     pub utterance_end_ms: u64,
     pub cues_enabled: bool,
     pub diagnostics: bool,
+    #[serde(default = "default_true")]
     pub desktop_enabled: bool,
+    #[serde(default = "default_true")]
     pub terminal_enabled: bool,
     #[serde(default)]
     pub x11_keyboard_enabled: bool,
-    #[serde(default = "default_smart_formatting")]
+    #[serde(default = "default_true")]
     pub smart_formatting: bool,
     #[serde(default)]
     pub spoken_submit_enabled: bool,
 }
 
-fn default_smart_formatting() -> bool {
+fn default_true() -> bool {
     true
 }
 

@@ -12,6 +12,11 @@ const darkPreference = window.matchMedia("(prefers-color-scheme: dark)");
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
 }
+function applyAccentHue(hue) {
+  const numeric = Number(hue);
+  const clamped = Number.isFinite(numeric) ? Math.max(0, Math.min(360, Math.round(numeric))) : 262;
+  document.documentElement.style.setProperty("--hue", String(clamped));
+}
 setTheme(darkPreference.matches ? "dark" : "light");
 darkPreference.addEventListener("change", (event) => setTheme(event.matches ? "dark" : "light"));
 (async () => {
@@ -114,6 +119,13 @@ const SECTIONS = [
     ],
   },
   {
+    id: "appearance",
+    title: "Appearance",
+    rows: [
+      { path: "accent_hue", label: "Primary color", type: "range", min: 0, max: 360, step: 1 },
+    ],
+  },
+  {
     id: "api",
     title: "Local API",
     rows: [{ path: "advanced.api_enabled", label: "Enable local API", type: "checkbox" }],
@@ -162,6 +174,7 @@ const TIPS = {
   "desktop-permission": "Grants Wayland keyboard access so Arxell can type into browsers, Electron apps, and terminals. Consent is remembered across restarts.",
   history_limit: "Maximum past transcriptions stored locally on disk. Lowering this permanently trims older entries; Unlimited caps at 10,000.",
   "clear-history": "Permanently deletes all saved past transcriptions while leaving your current active draft untouched.",
+  accent_hue: "Sets the app's primary accent color across the active transcript box, active controls, and action buttons.",
   "advanced.api_enabled": "Starts a local loopback-only WebSocket transcription server for developer tools. Clients cannot control desktop typing.",
   "advanced.api_port": "Localhost TCP port for the local API server. Applies when saved.",
   "advanced.api_max_seconds": "Maximum audio length accepted in a single local API request.",
@@ -270,7 +283,7 @@ function controlRow(entry) {
     for (const [value, name] of entry.options) control.add(new Option(name, value));
   } else {
     control.type = entry.type ?? "text";
-    if (control.type === "number") {
+    if (control.type === "number" || control.type === "range") {
       Object.assign(control, { min: entry.min, max: entry.max, step: entry.step, required: true });
     }
     if (control.type === "text") {
@@ -279,7 +292,17 @@ function controlRow(entry) {
       if (entry.placeholder) control.placeholder = entry.placeholder;
     }
   }
-  if (entry.path === "shortcut") {
+  if (entry.path === "accent_hue") {
+    control.className = "hue-slider";
+    control.addEventListener("input", () => applyAccentHue(control.value));
+    const wrap = document.createElement("div");
+    wrap.className = "hue-control";
+    const swatch = document.createElement("span");
+    swatch.className = "hue-swatch";
+    swatch.setAttribute("aria-hidden", "true");
+    wrap.append(swatch, control);
+    row.append(label, wrap);
+  } else if (entry.path === "shortcut") {
     row.classList.add("shortcut-row");
     const actions = document.createElement("div");
     actions.className = "shortcut-controls";
@@ -605,6 +628,7 @@ function showSettings() {
     if (entry.type === "checkbox") field(entry.path).checked = get(configuration, entry.path);
     else field(entry.path).value = get(configuration, entry.path);
   }
+  applyAccentHue(configuration.accent_hue);
   updateShortcutLabel();
   controls();
 }

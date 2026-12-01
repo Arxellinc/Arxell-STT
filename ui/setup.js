@@ -31,7 +31,7 @@ export class PermissionSetup {
     message.title = text;
     this.button.hidden = modelVisible && !this.busy && !this.lastError && !missing.some(check => check.id !== "model");
     this.button.disabled = !this.invoke || this.busy;
-    this.button.textContent = this.busy ? "Waiting…" : "Retry setup";
+    this.button.textContent = this.busy ? "Waiting…" : this.lastError ? "Retry setup" : "Grant access";
     this.button.title = this.busy ? "Approve or cancel in the system permission dialog; there is no approval deadline." : "Recheck outstanding setup requirements";
     this.changed();
   }
