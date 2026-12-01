@@ -108,6 +108,7 @@ window.__TAURI__ = {
       {id:"parakeet-unified-en-0.6b", name:"Parakeet Unified · English (Q4)", path:"/models/parakeet.gguf", size:477274496, installed: Boolean(window.__modelInstalled)},
       {id:"moonshine-streaming-small", name:"Moonshine Small · English (Q8)", path:"/models/moonshine-streaming-small-Q8_0.gguf", size:198506848, installed: false},
       {id:"moonshine-streaming-tiny", name:"Moonshine Tiny · English (Q8)", path:"/models/moonshine-streaming-tiny-Q8_0.gguf", size:50462816, installed: false},
+      {id:"parakeet-tdt-0.6b-v3", name:"Parakeet Multi-language (Q4)", path:"/models/parakeet-tdt-0.6b-v3-Q4_K_M.gguf", size:485425504, installed: false},
     ];
     if (name === "select_model") {
       const catalogue = await window.__TAURI__.core.invoke("model_catalogue");

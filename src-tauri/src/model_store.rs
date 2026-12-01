@@ -53,6 +53,14 @@ pub const MODELS: &[ModelSpec] = &[
         sha256: "930e4622ad3a24158b91406c30c977fa6a26b34cb32d6ac3e57cfb23383a869e",
         size: 50_462_816,
     },
+    ModelSpec {
+        id: "parakeet-tdt-0.6b-v3",
+        name: "Parakeet Multi-language (Q4)",
+        file_name: "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        sha256: "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181",
+        size: 485_425_504,
+    },
 ];
 
 pub fn default_model() -> &'static ModelSpec {
@@ -558,7 +566,11 @@ mod tests {
 
     #[test]
     fn catalog_resolves_curated_models_by_id_and_filename() {
-        assert_eq!(super::MODELS.len(), 3);
+        assert_eq!(super::MODELS.len(), 4);
+        assert_eq!(
+            super::MODELS.last().unwrap().name,
+            "Parakeet Multi-language (Q4)"
+        );
         let small = super::find_by_id("moonshine-streaming-small").unwrap();
         assert_eq!(small.file_name, "moonshine-streaming-small-Q8_0.gguf");
         assert_eq!(
