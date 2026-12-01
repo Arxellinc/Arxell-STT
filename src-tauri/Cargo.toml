@@ -1,6 +1,6 @@
 [package]
 name = "arxell-speak"
-version = "0.3.1"
+version = "0.3.2"
 description = "Local dictation for Arxell"
 authors = ["Arxell"]
 edition = "2024"
