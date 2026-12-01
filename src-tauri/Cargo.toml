@@ -1,6 +1,6 @@
 [package]
 name = "arxell-speak"
-version = "0.3.2"
+version = "0.3.3"
 description = "Local dictation for Arxell"
 authors = ["Arxell"]
 license = "AGPL-3.0-or-later"
