@@ -488,8 +488,7 @@ function showDeliveryFailure(failure = null) {
 }
 function shortStateLabel(label) {
   const lower = String(label || "").toLowerCase();
-  if (lower.includes("in-app")) return "(in-app)";
-  if (lower === "ready") return "(ready)";
+  if (lower.startsWith("ready")) return "(ready)";
   if (lower.includes("listening") || lower.includes("active")) return "(listening)";
   if (lower.includes("loading")) return "(loading…)";
   if (lower.includes("starting")) return "(starting…)";
@@ -515,10 +514,10 @@ function state(label, kind = "") {
 
 // Ready means the model AND every enabled access requirement are verified.
 function refreshStatus() {
-  if (active) return; // a live session owns the header
+  if (active) return; // a live session owns the status
+  if (modelState === "loading") { state("Loading model", "warn"); return; }
   if (!permissionSetup?.ready) { state("Setup required", "warn"); return; }
   if (modelState === "ready") state(configuration?.advanced.desktop_enabled ? "Ready" : "Ready · in-app only", "ok");
-  else if (modelState === "loading") state("Loading model");
   else state("No model loaded", "bad");
 }
 
