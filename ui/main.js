@@ -445,7 +445,10 @@ function showDeliveryFailure(failure = null) {
   const text = $("#delivery-message");
   const grant = $("#delivery-grant-access");
   if (!panel || !text) return;
-  if (!failure) {
+  const needsGrant = Boolean(
+    failure && /grant (keyboard )?access|keyboard access/i.test(failure.detail || ""),
+  );
+  if (!needsGrant) {
     panel.hidden = true;
     text.textContent = "";
     if (grant) grant.hidden = true;
@@ -453,7 +456,7 @@ function showDeliveryFailure(failure = null) {
   }
   text.textContent = failure.detail ? `${failure.message} ${failure.detail}` : failure.message;
   if (grant) {
-    grant.hidden = !/grant (keyboard )?access|keyboard access/i.test(failure.detail || "");
+    grant.hidden = false;
     grant.disabled = false;
   }
   panel.hidden = false;
