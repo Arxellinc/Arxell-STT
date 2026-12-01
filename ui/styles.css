@@ -174,7 +174,11 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .help-badge { display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--muted); opacity: .7; cursor: help; border-radius: 50%; transition: opacity .12s ease, color .12s ease; }
 .help-badge:hover, .help-badge:focus-visible { opacity: 1; color: var(--text); }
 .card .setting-row > label { cursor: default; }
-.card .setting-row > input:not([type=checkbox]), .card .setting-row > select { width: min(52%, 320px); min-width: 110px; }
+.card .setting-row > input:not([type=checkbox]), .card .setting-row > select, .card .setting-row > .control-with-badge { width: min(52%, 320px); min-width: 110px; }
+.control-with-badge { display: flex; align-items: center; gap: 6px; }
+.control-with-badge > select { flex: 1; min-width: 0; }
+.warn-badge { display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--warn); cursor: help; transition: transform .1s ease; }
+.warn-badge:hover, .warn-badge:focus-visible { transform: scale(1.1); }
 .card .card-note { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 11.5px; border-top: 1px solid var(--line); }
 .card .shortcut-row { flex-wrap: wrap; gap: 8px 16px; }
 .shortcut-controls { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 2 1 290px; min-width: 0; }

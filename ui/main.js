@@ -89,25 +89,25 @@ const SECTIONS = [
     title: "Dictation",
     rows: [
       { path: "microphone", label: "Microphone", options: [["", "System default"]] },
-      { path: "advanced.backend", label: "Processing", options: [["Auto", "Auto · GPU preferred"], ["CpuOnly", "CPU only"], ["GpuOnly", "GPU only"]] },
-      { path: "advanced.stream_preset", label: "Streaming preset", options: [["efficient", "Efficient · 1.6 s lookahead"], ["responsive", "Responsive · 0.72 s lookahead"], ["accurate", "Accurate · 2.1 s lookahead"]] },
-      { path: "advanced.vad_gating", label: "VAD gating (decode speech only)", type: "checkbox" },
-      { path: "advanced.cues_enabled", label: "Spoken controls", type: "checkbox" },
-      { path: "advanced.smart_formatting", label: "Spoken punctuation & number formatting", type: "checkbox" },
-      { path: "advanced.spoken_submit_enabled", label: "Allow spoken submit (presses Enter in chat apps)", type: "checkbox" },
+      { path: "advanced.backend", label: "Hardware", options: [["Auto", "Auto · GPU preferred"], ["CpuOnly", "CPU only"], ["GpuOnly", "GPU only"]] },
+      { path: "advanced.stream_preset", label: "Speed vs. accuracy", options: [["efficient", "Balanced"], ["responsive", "Fast"], ["accurate", "Accurate"]] },
+      { path: "advanced.cues_enabled", label: "Voice commands", type: "checkbox" },
+      { path: "advanced.smart_formatting", label: "Spoken punctuation & numbers", type: "checkbox" },
+      { path: "advanced.spoken_submit_enabled", label: "Voice submit (press Enter)", type: "checkbox" },
     ],
     advanced: [
+      { path: "advanced.vad_gating", label: "Skip silence", type: "checkbox" },
       { path: "advanced.cue.end_phrase", label: "Finish phrase" },
       { path: "advanced.cue.submit_phrase", label: "Finish + submit phrase" },
       { path: "advanced.cue.cancel_phrase", label: "Cancel phrase" },
-      { path: "advanced.cue.pre_gap_ms", label: "Pause before cue (ms)", type: "number", min: 1, max: 119999, step: 1 },
+      { path: "advanced.cue.pre_gap_ms", label: "Pause before command (ms)", type: "number", min: 1, max: 119999, step: 1 },
       { path: "advanced.cue.confirm_ms", label: "Confirmation pause (ms)", type: "number", min: 2, max: 119999, step: 1 },
-      { path: "advanced.cue.text_grace_ms", label: "Cue recognition grace (ms)", type: "number", min: 0, max: 5000, step: 1 },
+      { path: "advanced.cue.text_grace_ms", label: "Command recognition grace (ms)", type: "number", min: 0, max: 5000, step: 1 },
       { path: "advanced.cue.inactivity_ms", label: "Inactivity timeout (ms)", type: "number", min: 3, max: 120000, step: 1 },
-      { path: "advanced.cue.max_cue_ms", label: "Maximum cue duration (ms)", type: "number", min: 1, max: 10000, step: 1 },
-      { path: "advanced.vad_threshold", label: "Earshot speech threshold", type: "number", min: .05, max: .95, step: .05 },
+      { path: "advanced.cue.max_cue_ms", label: "Maximum command duration (ms)", type: "number", min: 1, max: 10000, step: 1 },
+      { path: "advanced.vad_threshold", label: "Voice detection sensitivity", type: "number", min: .05, max: .95, step: .05 },
       { path: "advanced.speech_hold_ms", label: "Speech hold (ms; adds pause delay)", type: "number", min: 0, max: 200, step: 16 },
-      { path: "advanced.utterance_end_ms", label: "Utterance silence (ms; spoken controls off)", type: "number", min: 250, max: 5000, step: 50 },
+      { path: "advanced.utterance_end_ms", label: "Utterance silence (ms; commands off)", type: "number", min: 250, max: 5000, step: 50 },
       { path: "advanced.max_session_seconds", label: "Maximum session (seconds)", type: "number", min: 10, max: 3600, step: 1 },
       { path: "advanced.idle_unload_seconds", label: "Unload after idle (seconds; 0 = never)", type: "number", min: 0, max: 3600, step: 1 },
       { path: "model_path", label: "Model file path" },
@@ -122,24 +122,18 @@ const SECTIONS = [
       { path: "shortcut_mode", label: "Shortcut mode", options: [["toggle", "Press to start / stop"], ["hold", "Hold to speak · release to deliver"]] },
       { custom: "shortcut-permission" },
       { path: "cancel_key", label: "Cancel key", options: [["Escape", "Escape · in-app only"], ["Control+Escape", "Ctrl+Escape · global where supported"], ["Alt+Escape", "Alt+Escape · global where supported"]] },
-      { path: "advanced.desktop_enabled", label: "Stream dictation into other applications", type: "checkbox" },
+      { path: "advanced.desktop_enabled", label: "Type into other apps", type: "checkbox" },
       { path: "advanced.x11_keyboard_enabled", label: "X11 keyboard delivery (no system permission exists)", type: "checkbox" },
       { custom: "desktop-permission" },
     ],
   },
   {
-    id: "history",
-    title: "Transcription history",
+    id: "appearance-history",
+    title: "Appearance & History",
     rows: [
-      { path: "history_limit", label: "Historical transcriptions to keep", options: [["3", "3"], ["5", "5"], ["10", "10"], ["20", "20"], ["100", "100"], ["0", "Unlimited"]] },
+      { path: "accent_hue", label: "Accent color", type: "range", min: 0, max: 360, step: 1 },
+      { path: "history_limit", label: "History limit", options: [["3", "3"], ["5", "5"], ["10", "10"], ["20", "20"], ["100", "100"], ["0", "Unlimited"]] },
       { custom: "clear-history" },
-    ],
-  },
-  {
-    id: "appearance",
-    title: "Appearance",
-    rows: [
-      { path: "accent_hue", label: "Primary color", type: "range", min: 0, max: 360, step: 1 },
     ],
   },
   {
@@ -159,39 +153,36 @@ const SECTIONS = [
 const TIPS = {
   microphone: "Audio input device used for dictation. Changing it applies on the next session.",
   "advanced.backend": "Auto uses your GPU (Vulkan/Metal) for low latency and falls back to CPU once if GPU load fails. Reloads the model when changed.",
-  "advanced.stream_preset": "Trades latency for accuracy and CPU/GPU load: Responsive streams fastest (0.72 s lookahead), Efficient balances speed and compute (1.2 s), Accurate maximizes accuracy (2.1 s).",
+  "advanced.stream_preset": "Trades latency for accuracy on Parakeet models: Fast streams with 0.72 s lookahead, Balanced uses 1.6 s for reliable punctuation, Accurate uses 2.1 s.",
   "advanced.vad_gating": "Decodes only when speech is detected. Cuts idle CPU/GPU usage and finalizes utterances cleanly at pauses.",
-  "advanced.cues_enabled": "Enables pause-delimited voice commands (end/cancel). Off by default so ordinary words never stop dictation unexpectedly.",
+  "advanced.cues_enabled": "Enables pause-delimited voice commands (finish, cancel, scratch that, delete last word). Off by default so ordinary words never trigger commands.",
   "advanced.cue.end_phrase": "Spoken alone after a pause, ends the current dictation session cleanly without sending Enter.",
-  "advanced.cue.submit_phrase": "Legacy phrase reserved for ending dictation; automatic Enter submission is disabled for safety.",
+  "advanced.cue.submit_phrase": "Spoken alone after a pause, ends dictation (and presses Enter when Voice submit is enabled).",
   "advanced.cue.cancel_phrase": "Spoken alone after a pause, aborts dictation and discards the in-app transcript.",
-  "advanced.cue.pre_gap_ms": "Minimum silence before a phrase can be treated as a spoken control. Higher values prevent accidental triggers mid-sentence.",
-  "advanced.cue.confirm_ms": "Silence required after a spoken control before it triggers. Higher values reduce false triggers at the cost of slower stop response.",
-  "advanced.cue.text_grace_ms": "Time to wait for final speech recognition before deciding a pause-delimited phrase is not a control.",
+  "advanced.cue.pre_gap_ms": "Minimum silence before a phrase can be treated as a voice command. Higher values prevent accidental triggers mid-sentence.",
+  "advanced.cue.confirm_ms": "Silence required after a voice command before it triggers. Higher values reduce false triggers at the cost of slower stop response.",
+  "advanced.cue.text_grace_ms": "Time to wait for final speech recognition before deciding a pause-delimited phrase is not a command.",
   "advanced.cue.inactivity_ms": "Automatically stops a dictation session after this many milliseconds of continuous silence.",
-  "advanced.cue.max_cue_ms": "Maximum spoken duration for a control phrase; longer speech is always dictated as normal text.",
+  "advanced.cue.max_cue_ms": "Maximum spoken duration for a command phrase; longer speech is always dictated as normal text.",
   "advanced.vad_threshold": "Voice activity sensitivity (0.05–0.95). Higher values ignore background noise but may clip soft voices; lower values catch quiet speech.",
   "advanced.speech_hold_ms": "Keeps recording active briefly after speech stops. Reduces mid-word clipping but adds the same delay to pause detection.",
-  "advanced.utterance_end_ms": "Silence duration that finalizes an utterance when spoken controls are off. Shorter values commit text faster; longer values allow thinking pauses.",
+  "advanced.utterance_end_ms": "Silence duration that finalizes an utterance when voice commands are off. Shorter values commit text faster; longer values allow thinking pauses.",
   "advanced.max_session_seconds": "Hard safety cap for one dictation session so an unattended microphone never records indefinitely.",
   "advanced.diagnostics": "Prints recognition timing, real-time factor, and buffer stats to the console for troubleshooting. No transcript text is logged.",
-  "model-select": "Selects which speech recognition model Arxell loads for local transcription.",
-  install: "Downloads the curated model with SHA-256 verification and cancel/resume support.",
-  file: "Re-verifies the model file's SHA-256 hash on disk or unloads it from RAM/VRAM.",
-  model_path: "Filesystem path to a compatible Parakeet GGUF model file. Changing it reloads the engine.",
+  model_path: "Filesystem path to a compatible GGUF speech model file (Parakeet or Moonshine Streaming). Changing it reloads the engine.",
   "advanced.idle_unload_seconds": "Frees RAM/VRAM by unloading the model after this many idle seconds (0 keeps it loaded for instant startup).",
-  shortcut: "Global key or chord to start/stop dictation from any app. Leave blank to use the in-app mic button only.",
+  shortcut: "Global key or chord to start/stop dictation from any app. Click Record shortcut, press a function key or combination, then Stop recording. Clear to disable.",
   shortcut_mode: "Toggle starts on one press and stops on the next (or silence). Hold records only while held and delivers text on release.",
   "shortcut-permission": "Re-requests desktop global shortcut authorization if your shortcut stops working outside Arxell.",
   cancel_key: "Key that aborts the active session. Bare Escape works in-app only; modified Escape works globally where supported.",
   "advanced.desktop_enabled": "Streams committed dictation directly into the focused third-party app (including browsers, editors, and safe printable text in terminals). Turning this off keeps dictation strictly in-app.",
   "advanced.smart_formatting": "Converts spoken punctuation ('exclamation point', 'question mark', 'new line', 'new paragraph', 'open quote') and spoken numbers ('one two three', 'twenty five dollars') into symbols and digits.",
-  "advanced.spoken_submit_enabled": "When Spoken controls are enabled, saying 'send', 'submit', 'enter', 'send it', or 'send message' after a pause (followed by at least 1 s of silence) presses Enter in chat/web apps. Resuming speech cancels it; always blocked in terminals.",
+  "advanced.spoken_submit_enabled": "When Voice commands are enabled, saying 'send', 'submit', 'enter', 'send it', or 'send message' after a pause (followed by at least 1 s of silence) presses Enter in chat/web apps. Resuming speech cancels it; always blocked in terminals.",
   "advanced.x11_keyboard_enabled": "Opt-in XTest keyboard delivery for X11 sessions (which have no system permission dialog). Focus is verified before each chunk.",
   "desktop-permission": "Grants Wayland keyboard access so Arxell can type into browsers, Electron apps, and terminals. Consent is remembered across restarts.",
   history_limit: "Maximum past transcriptions stored locally on disk. Lowering this permanently trims older entries; Unlimited caps at 10,000.",
   "clear-history": "Permanently deletes all saved past transcriptions while leaving your current active draft untouched.",
-  accent_hue: "Sets the app's primary accent color across the active transcript box, active controls, and action buttons.",
+  accent_hue: "Sets the app's accent color (or grayscale preset) across the active transcript box, active controls, and action buttons.",
   "advanced.api_enabled": "Starts a local loopback-only WebSocket transcription server for developer tools. Clients cannot control desktop typing.",
   "advanced.api_port": "Localhost TCP port for the local API server. Applies when saved.",
   "advanced.api_max_seconds": "Maximum audio length accepted in a single local API request.",
@@ -199,6 +190,7 @@ const TIPS = {
 };
 
 const HELP_ICON_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" d="M6.2 6.2a1.9 1.9 0 1 1 2.7 1.7c-.6.3-.9.7-.9 1.3"/><circle cx="8" cy="11.4" r=".75" fill="currentColor"/></svg>';
+const WARN_ICON_SVG = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 2.2 14.2 13H1.8L8 2.2Z"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 6.1v3.2"/><circle cx="8" cy="11.3" r=".75" fill="currentColor"/></svg>';
 
 function attachHelp(labelElement, tipKey) {
   const tip = TIPS[tipKey];
@@ -261,11 +253,11 @@ function controlRow(entry) {
   }
   if (entry.custom === "clear-history") {
     const label = document.createElement("span");
-    label.textContent = "Saved history";
+    label.textContent = "History";
     attachHelp(label, "clear-history");
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = "Clear history";
+    button.textContent = "Clear all";
     button.addEventListener("click", () => {
       if (!window.confirm("Permanently delete historical transcriptions? The current transcript will be kept.")) return;
       queueHistory(async () => {
@@ -337,6 +329,21 @@ function controlRow(entry) {
       makeChip(364, "White theme", "hue-chip-white"),
     );
     row.append(label, wrap);
+  } else if (entry.path === "advanced.stream_preset") {
+    const wrap = document.createElement("div");
+    wrap.className = "control-with-badge";
+    const note = document.createElement("span");
+    note.id = "stream-preset-note";
+    note.className = "warn-badge";
+    note.tabIndex = 0;
+    note.hidden = true;
+    note.setAttribute("role", "img");
+    const tip = "Not available for this model. Speed vs. accuracy applies to Parakeet models only; Moonshine uses fixed low-latency streaming.";
+    note.setAttribute("aria-label", tip);
+    note.dataset.tip = tip;
+    note.innerHTML = WARN_ICON_SVG;
+    wrap.append(control, note);
+    row.append(label, wrap);
   } else if (entry.path === "shortcut") {
     row.classList.add("shortcut-row");
     const actions = document.createElement("div");
@@ -353,7 +360,8 @@ function controlRow(entry) {
     hint.id = "shortcut-hint";
     hint.className = "shortcut-hint";
     hint.setAttribute("role", "status");
-    hint.textContent = "Click Record shortcut, press a function key or combination, then click Stop recording. Escape cancels. Clear the field to disable.";
+    hint.hidden = true;
+    hint.textContent = "";
     row.append(label, actions, hint);
   } else row.append(label, control);
   return row;
@@ -561,6 +569,14 @@ function controls() {
   const headerModel = $("#loaded-model");
   if (headerModel) headerModel.disabled = active || pending || initializing || downloading || !invoke || !modelCatalogue.length || Boolean(permissionSetup?.busy);
   field("advanced.desktop_enabled").disabled = !desktopAvailable;
+  const presetField = field("advanced.stream_preset");
+  const presetNote = $("#stream-preset-note");
+  if (presetField) {
+    const selectedModel = findSelectedModel();
+    const isMoonshine = Boolean(selectedModel?.id?.startsWith("moonshine") || /moonshine/i.test(configuration?.model_path || ""));
+    presetField.disabled = isMoonshine;
+    if (presetNote) presetNote.hidden = !isMoonshine;
+  }
   if (!active) updateMicMeter(0);
   else {
     const meter = $("#mic-meter");

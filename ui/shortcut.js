@@ -41,6 +41,7 @@ export class ShortcutRecorder {
     this.disabled = new Map();
     button.addEventListener("click", event => {
       if (this.recording && (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey)) {
+        this.hint.hidden = false;
         this.hint.textContent = "Release the shortcut keys, then click Stop recording.";
         return;
       }
@@ -92,12 +93,14 @@ export class ShortcutRecorder {
       await this.begin();
       if (this.cancelRequested) {
         await this.end();
+        this.hint.hidden = false;
         this.hint.textContent = "Recording cancelled. Previous shortcut kept.";
         this.state("idle");
         return;
       }
       this.state("recording");
       this.button.focus();
+      this.hint.hidden = false;
       this.hint.textContent = "Press a function key or combination, then click Stop recording to set it. Escape cancels. System-reserved shortcuts may not be available.";
     } catch (error) {
       // begin may have succeeded before a subsequent operation failed.
