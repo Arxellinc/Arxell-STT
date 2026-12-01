@@ -32,7 +32,7 @@ pub struct Settings {
     pub history_limit: u32,
     #[serde(default = "default_history_visible")]
     pub history_visible: bool,
-    /// Primary accent: 0..=360 color hue (default 262 purple), or 361..=364 grayscale presets.
+    /// Primary accent: 0..=360 color hue (default 262 purple), 361..=364 grayscale, 365 none.
     #[serde(default = "default_accent_hue")]
     pub accent_hue: u16,
     /// Play subtle audio cues on recording start and stop.
@@ -115,8 +115,8 @@ impl Settings {
         if ![0, 3, 5, 10, 20, 100].contains(&self.history_limit) {
             return Err("history limit must be 3, 5, 10, 20, 100 or unlimited".into());
         }
-        if self.accent_hue > 364 {
-            return Err("accent hue must be between 0 and 364".into());
+        if self.accent_hue > 365 {
+            return Err("accent hue must be between 0 and 365".into());
         }
         self.advanced.validate()
     }

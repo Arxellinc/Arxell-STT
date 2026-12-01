@@ -12,11 +12,11 @@ const darkPreference = window.matchMedia("(prefers-color-scheme: dark)");
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
 }
-const NEUTRAL_ACCENTS = { 361: "black", 362: "dark-grey", 363: "light-grey", 364: "white" };
+const NEUTRAL_ACCENTS = { 361: "black", 362: "dark-grey", 363: "light-grey", 364: "white", 365: "none" };
 let activeAccentValue = 262;
 function applyAccentHue(hue) {
   const numeric = Number(hue);
-  const value = Number.isFinite(numeric) ? Math.max(0, Math.min(364, Math.round(numeric))) : 262;
+  const value = Number.isFinite(numeric) ? Math.max(0, Math.min(365, Math.round(numeric))) : 262;
   activeAccentValue = value;
   const neutral = NEUTRAL_ACCENTS[value];
   if (neutral) {
@@ -330,12 +330,15 @@ function controlRow(entry) {
       });
       return btn;
     };
+    const noneChip = makeChip(365, "None (no box background or border)", "hue-chip-none");
+    noneChip.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M4.2 11.8 11.8 4.2"/></svg>';
     wrap.append(
       makeChip(361, "Black theme", "hue-chip-black"),
       makeChip(362, "Dark grey theme", "hue-chip-dark-grey"),
       control,
       makeChip(363, "Light grey theme", "hue-chip-light-grey"),
       makeChip(364, "White theme", "hue-chip-white"),
+      noneChip,
     );
     row.append(label, wrap);
   } else if (entry.path === "advanced.stream_preset") {
