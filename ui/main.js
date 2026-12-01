@@ -804,14 +804,12 @@ $("#retry-recovery").addEventListener("click", () => recovery.retry());
 window.addEventListener("pagehide", () => recovery.flush());
 document.addEventListener("visibilitychange", () => { if (document.hidden) recovery.flush(); });
 
-let compactMode = false;
 let pinnedOnTop = false;
-let savedFullSize = null;
 let savedHistoryHeight = null;
 const NO_HISTORY_HEIGHT = 210;
 
 async function syncHistoryWindowHeight(showHistory) {
-  if (!invoke || compactMode || !$("#settings").hidden) return;
+  if (!invoke || !$("#settings").hidden) return;
   const width = Math.max(window.innerWidth || 720, 360);
   try {
     if (!showHistory) {
@@ -825,37 +823,6 @@ async function syncHistoryWindowHeight(showHistory) {
     }
   } catch { /* ignore in browser preview or unsupported WM */ }
 }
-
-async function applyCompactMode(enabled, resize = true) {
-  compactMode = Boolean(enabled);
-  document.body.classList.toggle("compact", compactMode);
-  const btn = $("#compact-toggle");
-  if (btn) {
-    btn.setAttribute("aria-pressed", String(compactMode));
-    btn.title = compactMode ? "Expand full view" : "Compact mode";
-  }
-  if (resize && invoke) {
-    try {
-      if (compactMode) {
-        savedFullSize = { width: Math.max(window.outerWidth || window.innerWidth, 480), height: Math.max(window.outerHeight || window.innerHeight, 360) };
-        await invoke("set_window_size", { width: 460, height: 158 });
-      } else {
-        const target = savedFullSize || { width: 720, height: 520 };
-        await invoke("set_window_size", target);
-      }
-    } catch { /* ignore in browser preview or unsupported WM */ }
-  }
-  resizeTranscript();
-}
-
-$("#compact-toggle")?.addEventListener("click", () => {
-  if (!compactMode && !$("#settings").hidden) {
-    $("#settings").hidden = true;
-    $("#dictation").hidden = false;
-    $("#settings-toggle").setAttribute("aria-expanded", "false");
-  }
-  applyCompactMode(!compactMode);
-});
 
 $("#pin-toggle")?.addEventListener("click", () => action(async () => {
   const next = !pinnedOnTop;
@@ -874,7 +841,6 @@ $("#pin-toggle")?.addEventListener("click", () => action(async () => {
 $("#settings-toggle").addEventListener("click", () => {
   shortcutRecorder.cancel();
   const opening = $("#settings").hidden;
-  if (opening && compactMode) applyCompactMode(false);
   $("#settings").hidden = !opening;
   $("#dictation").hidden = opening;
   $("#settings-toggle").setAttribute("aria-expanded", String(opening));
@@ -885,7 +851,7 @@ $("#settings-toggle").addEventListener("click", () => {
     }
     return;
   }
-  if (!historyVisible && !compactMode) syncHistoryWindowHeight(false);
+  if (!historyVisible) syncHistoryWindowHeight(false);
   resizeTranscript();
   action(flushSettings);
 });
@@ -1046,6 +1012,8 @@ async function refreshDesktopStatus() {
   $("#desktop-permission").hidden = !status.permission_required;
   const x11Row = field("advanced.x11_keyboard_enabled")?.closest(".setting-row");
   if (x11Row) x11Row.hidden = status.platform !== "Linux / X11";
+  const pinToggle = $("#pin-toggle");
+  if (pinToggle) pinToggle.hidden = status.platform === "Linux / Wayland";
   await permissionSetup.refresh();
   return status;
 }
