@@ -12,10 +12,27 @@ const darkPreference = window.matchMedia("(prefers-color-scheme: dark)");
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
 }
+const NEUTRAL_ACCENTS = { 361: "black", 362: "dark-grey", 363: "light-grey", 364: "white" };
+let activeAccentValue = 262;
 function applyAccentHue(hue) {
   const numeric = Number(hue);
-  const clamped = Number.isFinite(numeric) ? Math.max(0, Math.min(360, Math.round(numeric))) : 262;
-  document.documentElement.style.setProperty("--hue", String(clamped));
+  const value = Number.isFinite(numeric) ? Math.max(0, Math.min(364, Math.round(numeric))) : 262;
+  activeAccentValue = value;
+  const neutral = NEUTRAL_ACCENTS[value];
+  if (neutral) {
+    document.documentElement.dataset.accent = neutral;
+  } else {
+    delete document.documentElement.dataset.accent;
+    document.documentElement.style.setProperty("--hue", String(value));
+  }
+  const slider = document.getElementById("setting-accent_hue");
+  if (slider) {
+    if (!neutral) slider.value = String(value);
+    slider.classList.toggle("neutral", Boolean(neutral));
+  }
+  document.querySelectorAll(".hue-chip").forEach((chip) => {
+    chip.setAttribute("aria-pressed", String(Number(chip.dataset.accentValue) === value));
+  });
 }
 setTheme(darkPreference.matches ? "dark" : "light");
 darkPreference.addEventListener("change", (event) => setTheme(event.matches ? "dark" : "light"));
@@ -297,10 +314,28 @@ function controlRow(entry) {
     control.addEventListener("input", () => applyAccentHue(control.value));
     const wrap = document.createElement("div");
     wrap.className = "hue-control";
-    const swatch = document.createElement("span");
-    swatch.className = "hue-swatch";
-    swatch.setAttribute("aria-hidden", "true");
-    wrap.append(swatch, control);
+    const makeChip = (value, name, cls) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `hue-chip ${cls}`;
+      btn.dataset.accentValue = String(value);
+      btn.setAttribute("aria-label", name);
+      btn.setAttribute("aria-pressed", "false");
+      btn.title = name;
+      btn.addEventListener("click", () => {
+        applyAccentHue(value);
+        settingsDirty = true;
+        scheduleSave();
+      });
+      return btn;
+    };
+    wrap.append(
+      makeChip(361, "Black theme", "hue-chip-black"),
+      makeChip(362, "Dark grey theme", "hue-chip-dark-grey"),
+      control,
+      makeChip(363, "Light grey theme", "hue-chip-light-grey"),
+      makeChip(364, "White theme", "hue-chip-white"),
+    );
     row.append(label, wrap);
   } else if (entry.path === "shortcut") {
     row.classList.add("shortcut-row");
@@ -637,7 +672,8 @@ function readSettings() {
   next.history_visible = historyVisible;
   for (const entry of ALL_ROWS) {
     const element = field(entry.path);
-    const value = entry.path === "shortcut" && shortcutRecorder?.recording ? configuration.shortcut
+    const value = entry.path === "accent_hue" ? activeAccentValue
+      : entry.path === "shortcut" && shortcutRecorder?.recording ? configuration.shortcut
       : entry.type === "checkbox" ? element.checked : typeof get(next, entry.path) === "number" ? Number(element.value) : element.value.trim();
     set(next, entry.path, value);
   }
