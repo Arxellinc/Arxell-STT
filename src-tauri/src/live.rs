@@ -528,7 +528,7 @@ fn run_inner(
             app.clone(),
             cancel.clone(),
             options.wait_for_focus,
-            settings.advanced.terminal_enabled,
+            true,
         ) {
             Ok(stream) => Some(stream),
             Err(detail) => {

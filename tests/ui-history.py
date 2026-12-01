@@ -43,10 +43,10 @@ SCRIPT = r"""
   await stop();
   check($('#dictate').getBoundingClientRect().x === microphoneX, 'microphone does not shift when Cancel disappears');
   check($('#transcript-text').value === 'Test transcript.', 'final transcript');
-  check(document.getElementById('setting-advanced.terminal_enabled'), 'terminal typing option is present');
+  check(!document.getElementById('setting-advanced.terminal_enabled'), 'terminal typing is grouped into external streaming');
   check($('#desktop-keyboard-status').textContent === 'Granted', 'concise keyboard permission status');
   check(!$('#group-delivery') && !$('#desktop-capability'), 'delivery sections merged without verbose block');
-  check(document.getElementById('setting-advanced.desktop_enabled').checked && document.getElementById('setting-advanced.terminal_enabled').checked, 'external and terminal typing enabled by default');
+  check(document.getElementById('setting-advanced.desktop_enabled').checked, 'external streaming enabled by default');
   const stamp = $('#timestamp').dateTime;
   await start();
   await until(() => document.querySelectorAll('.history-bubble').length === 1);
