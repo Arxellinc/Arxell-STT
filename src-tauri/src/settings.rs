@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn rejects_confirmation_after_timeout() {
         let mut settings = AdvancedSettings::default();
-        settings.cue.confirm_ms = 3_000;
+        settings.cue.confirm_ms = settings.cue.inactivity_ms;
         assert!(settings.validate().is_err());
     }
 

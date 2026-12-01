@@ -76,7 +76,7 @@ impl Default for CueConfig {
         Self {
             pre_gap_ms: 250,
             confirm_ms: 800,
-            inactivity_ms: 3_000,
+            inactivity_ms: 5_000,
             max_cue_ms: 2_000,
             end_phrase: "over".into(),
             submit_phrase: "out".into(),
@@ -92,8 +92,10 @@ impl CueConfig {
         if normalized == normalize(&self.end_phrase) {
             Some(CueAction::End)
         } else if normalized == normalize(&self.submit_phrase)
-            || normalized == "send"
-            || normalized == "submit"
+            || matches!(
+                normalized.as_str(),
+                "send" | "submit" | "enter" | "send it" | "submit it" | "send message"
+            )
         {
             Some(CueAction::EndSubmit)
         } else if normalized == normalize(&self.cancel_phrase) {
@@ -225,6 +227,13 @@ pub fn resolve(segments: &[Segment], config: &CueConfig, session_end_ms: u64) ->
 mod tests {
     use super::*;
 
+    fn test_config() -> CueConfig {
+        CueConfig {
+            inactivity_ms: 3_000,
+            ..CueConfig::default()
+        }
+    }
+
     fn segment(text: &str, start: u64, end: u64) -> Segment {
         Segment::new(text, start, end)
     }
@@ -249,7 +258,7 @@ mod tests {
 
     #[test]
     fn end_cue() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000), segment("over", 1_300, 1_700)],
             &config,
@@ -261,7 +270,7 @@ mod tests {
 
     #[test]
     fn submit_cue() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000), segment("out", 1_300, 1_700)],
             &config,
@@ -273,7 +282,7 @@ mod tests {
 
     #[test]
     fn no_pre_gap() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000), segment("over", 1_100, 1_400)],
             &config,
@@ -285,7 +294,7 @@ mod tests {
 
     #[test]
     fn no_post_gap() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[
                 segment("hello", 0, 1_000),
@@ -319,7 +328,7 @@ mod tests {
 
     #[test]
     fn multi_word_cue_not_configured() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[
                 segment("hello", 0, 1_000),
@@ -334,7 +343,7 @@ mod tests {
 
     #[test]
     fn cue_at_session_start() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("out", 0, 300)],
             &config,
@@ -346,7 +355,7 @@ mod tests {
 
     #[test]
     fn inactivity_timeout() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000)],
             &config,
@@ -358,7 +367,7 @@ mod tests {
 
     #[test]
     fn cue_too_long() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000), segment("over", 1_300, 3_400)],
             &config,
@@ -370,7 +379,7 @@ mod tests {
 
     #[test]
     fn ordinary_sentence_ending_in_cue_word() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("the meeting is over", 0, 1_500)],
             &config,
@@ -382,7 +391,7 @@ mod tests {
 
     #[test]
     fn pre_gap_below_threshold() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000), segment("out", 1_100, 1_400)],
             &config,
@@ -394,7 +403,7 @@ mod tests {
 
     #[test]
     fn confirmation_beats_timeout() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000), segment("out", 1_300, 1_700)],
             &config,
@@ -406,7 +415,7 @@ mod tests {
 
     #[test]
     fn speech_after_confirmation_is_ignored() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[
                 segment("hello", 0, 1_000),
@@ -424,7 +433,7 @@ mod tests {
     fn prefix_split_by_pause() {
         let config = CueConfig {
             submit_phrase: "over and out".into(),
-            ..Default::default()
+            ..test_config()
         };
         assert_resolution(
             &[
@@ -455,13 +464,45 @@ mod tests {
 
     #[test]
     fn cancel_cue() {
-        let config = CueConfig::default();
+        let config = test_config();
         assert_resolution(
             &[segment("hello", 0, 1_000), segment("cancel", 1_300, 1_700)],
             &config,
             2_600,
             Termination::Cue(CueAction::Cancel),
             &["hello"],
+        );
+    }
+
+    #[test]
+    fn default_inactivity_and_submit_synonyms() {
+        let config = CueConfig::default();
+        assert_eq!(config.inactivity_ms, 5_000);
+        for phrase in [
+            "send",
+            "submit",
+            "enter",
+            "send it",
+            "submit it",
+            "send message",
+        ] {
+            assert_eq!(
+                config.action_for(phrase),
+                Some(CueAction::EndSubmit),
+                "{phrase}"
+            );
+        }
+        assert_eq!(
+            config.action_for("scratch that"),
+            Some(CueAction::DeleteLastSegment)
+        );
+        assert_eq!(
+            config.action_for("delete that"),
+            Some(CueAction::DeleteLastSegment)
+        );
+        assert_eq!(
+            config.action_for("delete last word"),
+            Some(CueAction::DeleteLastWord)
         );
     }
 }

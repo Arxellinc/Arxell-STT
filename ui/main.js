@@ -169,7 +169,7 @@ const TIPS = {
   cancel_key: "Key that aborts the active session. Bare Escape works in-app only; modified Escape works globally where supported.",
   "advanced.desktop_enabled": "Streams committed dictation directly into the focused third-party app. Turning this off keeps dictation strictly in-app.",
   "advanced.smart_formatting": "Converts spoken punctuation ('exclamation point', 'question mark', 'new line', 'new paragraph', 'open quote') and spoken numbers ('one two three', 'twenty five dollars') into symbols and digits.",
-  "advanced.spoken_submit_enabled": "When Spoken controls are enabled, saying 'send' or 'submit' after a pause presses Enter to submit in chat/web apps. Always blocked in terminals for safety.",
+  "advanced.spoken_submit_enabled": "When Spoken controls are enabled, saying 'send', 'submit', 'enter', 'send it', or 'send message' after a pause (followed by at least 1 s of silence) presses Enter in chat/web apps. Resuming speech cancels it; always blocked in terminals.",
   "advanced.terminal_enabled": "Allows typing safe printable text into terminals. Control keys, Enter, Tab, and Escape are never sent.",
   "advanced.x11_keyboard_enabled": "Opt-in XTest keyboard delivery for X11 sessions (which have no system permission dialog). Focus is verified before each chunk.",
   "desktop-permission": "Grants Wayland keyboard access so Arxell can type into browsers, Electron apps, and terminals. Consent is remembered across restarts.",

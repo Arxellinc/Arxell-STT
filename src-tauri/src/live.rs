@@ -672,7 +672,11 @@ fn run_gated(
         let mut input_ms = frame.t_end_ms;
         if frame.speech {
             if let Some((_, text, _)) = pending.take() {
-                append(&mut session_text, &text, app);
+                let formatted = format_committed(&text, settings.advanced.smart_formatting);
+                if !formatted.is_empty() {
+                    segment_stack.push(formatted.clone());
+                    append(&mut session_text, &formatted, app);
+                }
             }
             let start_ms = frame.t_start_ms;
             let pre_gap_ms = previous_end_ms.map_or(u64::MAX, |end| start_ms.saturating_sub(end));
@@ -742,7 +746,14 @@ fn run_gated(
             }
         }
         if let Some((action, text, end_ms)) = pending.take() {
-            if input_ms.saturating_sub(end_ms) >= cue.confirm_ms {
+            // Submit cues require at least 1 s of trailing silence so a resumed
+            // thought cancels submission and keeps the phrase as normal text.
+            let required_confirm = if action == CueAction::EndSubmit {
+                cue.confirm_ms.max(1_000)
+            } else {
+                cue.confirm_ms
+            };
+            if input_ms.saturating_sub(end_ms) >= required_confirm {
                 match action {
                     CueAction::DeleteLastSegment => {
                         let old_chars = session_text.chars().count();
