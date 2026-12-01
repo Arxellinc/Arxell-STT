@@ -119,6 +119,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Arxell Speak ${{ github.ref_name }}"
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.platform == 'ubuntu-22.04' && '--config target/linux-package.json' || '' }}
