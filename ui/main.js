@@ -87,6 +87,8 @@ const SECTIONS = [
       { path: "advanced.speech_hold_ms", label: "Speech hold (ms; adds pause delay)", type: "number", min: 0, max: 200, step: 16 },
       { path: "advanced.utterance_end_ms", label: "Utterance silence (ms; spoken controls off)", type: "number", min: 250, max: 5000, step: 50 },
       { path: "advanced.max_session_seconds", label: "Maximum session (seconds)", type: "number", min: 10, max: 3600, step: 1 },
+      { path: "advanced.idle_unload_seconds", label: "Unload after idle (seconds; 0 = never)", type: "number", min: 0, max: 3600, step: 1 },
+      { path: "model_path", label: "Model file path" },
       { path: "advanced.diagnostics", label: "Metadata diagnostics (console only)", type: "checkbox" },
     ],
   },
@@ -109,20 +111,6 @@ const SECTIONS = [
     rows: [
       { path: "history_limit", label: "Historical transcriptions to keep", options: [["3", "3"], ["5", "5"], ["10", "10"], ["20", "20"], ["100", "100"], ["0", "Unlimited"]] },
       { custom: "clear-history" },
-      { note: "Stored locally on this device. Hiding history does not stop saving it. Reducing this limit permanently removes older entries. Unlimited history uses additional disk space." },
-    ],
-  },
-  {
-    id: "model",
-    title: "Model",
-    rows: [
-      { custom: "model-select" },
-      { custom: "install" },
-      { custom: "file" },
-    ],
-    advanced: [
-      { path: "model_path", label: "Model file path" },
-      { path: "advanced.idle_unload_seconds", label: "Unload after idle (seconds; 0 = never)", type: "number", min: 0, max: 3600, step: 1 },
     ],
   },
   {
@@ -259,38 +247,6 @@ function controlRow(entry) {
       });
     });
     row.append(label, button);
-    return row;
-  }
-  if (entry.custom === "model-select") {
-    const label = document.createElement("label");
-    label.htmlFor = "model-choice";
-    label.textContent = "Model";
-    attachHelp(label, "model-select");
-    const select = document.createElement("select");
-    select.id = "model-choice";
-    row.append(label, select);
-    return row;
-  }
-  if (entry.custom === "install") {
-    row.id = "model-install-row";
-    row.hidden = true;
-    const label = document.createElement("span");
-    label.textContent = "Model installation";
-    attachHelp(label, "install");
-    const actions = document.createElement("span");
-    actions.className = "inline";
-    actions.innerHTML = '<button type="button" id="download" class="accent-button">Download now</button><button type="button" id="cancel-download" hidden>Cancel</button>';
-    row.append(label, actions);
-    return row;
-  }
-  if (entry.custom === "file") {
-    const label = document.createElement("span");
-    label.textContent = "Model file";
-    attachHelp(label, "file");
-    const actions = document.createElement("span");
-    actions.className = "inline";
-    actions.innerHTML = '<button type="button" id="verify">Verify</button><button type="button" id="unload">Unload</button>';
-    row.append(label, actions);
     return row;
   }
   if (entry.custom === "api-token") {
@@ -546,8 +502,6 @@ function controls() {
   $("#settings-fields").disabled = active || initializing || !configuration || Boolean(permissionSetup?.busy);
   const headerModel = $("#loaded-model");
   if (headerModel) headerModel.disabled = active || pending || initializing || downloading || !invoke || !modelCatalogue.length || Boolean(permissionSetup?.busy);
-  $("#download").disabled = downloading;
-  $("#cancel-download").hidden = !downloading;
   field("advanced.desktop_enabled").disabled = !desktopAvailable;
   if (!active) updateMicMeter(0);
   else {
@@ -582,7 +536,6 @@ function findSelectedModel() {
 }
 function syncModelDropdowns() {
   const headerSelect = $("#loaded-model");
-  const settingsSelect = $("#model-choice");
   const selected = findSelectedModel();
   if (headerSelect) {
     headerSelect.replaceChildren();
@@ -600,16 +553,6 @@ function syncModelDropdowns() {
       }
     }
     headerSelect.title = loadedModelName || selected?.name || "Switch speech model";
-  }
-  if (settingsSelect && modelCatalogue.length) {
-    settingsSelect.replaceChildren();
-    for (const model of modelCatalogue) {
-      settingsSelect.add(new Option(formatModelOption(model), model.id));
-    }
-    if (selected) {
-      settingsSelect.value = selected.id;
-      updateInstall(selected.installed);
-    }
   }
 }
 function loadedModel(name) {
@@ -749,11 +692,6 @@ async function flushSettings() {
     message(String(error), true);
   });
 }
-function updateInstall(installed) {
-  const row = $("#model-install-row");
-  if (row) row.hidden = Boolean(installed);
-}
-
 async function refreshCatalogue() {
   if (!invoke || !configuration) return;
   modelCatalogue = await invoke("model_catalogue").catch(() => modelCatalogue);
@@ -878,13 +816,6 @@ $("#loaded-model")?.addEventListener("change", (event) => {
       throw error;
     }
   });
-});
-$("#model-choice").addEventListener("change", () => {
-  const model = modelCatalogue.find((entry) => entry.id === $("#model-choice").value);
-  if (!model) return;
-  const advancedPath = field("model_path");
-  if (advancedPath) advancedPath.value = model.path;
-  updateInstall(model.installed);
 });
 $("#settings-form").addEventListener("change", (event) => {
   if (!event.target.closest?.("#settings-groups")) return;
@@ -1046,17 +977,6 @@ $("#delivery-grant-access")?.addEventListener("click", (event) => action(async (
     await permissionSetup.refresh();
   }
 }));
-$("#verify").addEventListener("click", () => action(async () => {
-  $("#verify").disabled = true;
-  message("Verifying model…");
-  try { await invoke("verify_model_file", { path: field("model_path").value.trim() }); message("Model integrity verified."); }
-  finally { $("#verify").disabled = false; }
-}));
-$("#unload").addEventListener("click", () => action(async () => { await invoke("unload_model"); loadedModel(null); }));
-$("#download").addEventListener("click", () => {
-  if ($("#settings-form").reportValidity()) modelSetup.download();
-});
-$("#cancel-download").addEventListener("click", () => modelSetup.cancel());
 $("#copy-token").addEventListener("click", () => action(async () => { await navigator.clipboard.writeText(configuration.advanced.api_token); message("API token copied."); }));
 $("#regenerate-token").addEventListener("click", () => action(async () => {
   clearTimeout(saveTimer);
