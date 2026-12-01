@@ -38,7 +38,7 @@ For technical details, headless usage, and advanced workflows:
 - [Shortcuts, hold-to-speak & CLI controls](docs/ACTIVATION.md)
 - [Headless transcription & local worker](docs/HEADLESS.md)
 - [Local REST API](docs/REST-API.md) · [LAN mode](docs/LAN.md) · [Offline model bundles](docs/MODEL-BUNDLES.md)
-- [Changelog](CHANGELOG.md)
+- [Privacy policy](PRIVACY.md) · [Code signing policy](docs/CODE-SIGNING-POLICY.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

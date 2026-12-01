@@ -116,6 +116,7 @@ jobs:
           npx --no-install tauri build --no-bundle --ci
           python3 scripts/deb-depends.py target/release/arxell-speak target/linux-package.json
       - name: Build and attach release assets
+        if: matrix.platform != 'windows-latest' || vars.SIGNPATH_ORGANIZATION_ID == ''
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -125,3 +126,72 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.platform == 'ubuntu-22.04' && '--config target/linux-package.json' || '' }}
+      - name: Build Windows installers for SignPath signing
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        run: |
+          npx --no-install tauri build --ci --no-sign
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+          $staging = "$env:RUNNER_TEMP\windows-unsigned"
+          New-Item -ItemType Directory -Force $staging | Out-Null
+          Copy-Item target\release\bundle\nsis\*.exe $staging
+          Copy-Item target\release\bundle\msi\*.msi $staging
+          Compress-Archive -Path "$staging\*" -DestinationPath "$env:RUNNER_TEMP\windows-installers.zip" -Force
+      - name: Upload unsigned Windows installers for SignPath
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        id: upload-unsigned-windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned-installers
+          path: ${{ runner.temp }}\windows-installers.zip
+          retention-days: 1
+      - name: Sign Windows installers with SignPath
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'arxell-speak' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-windows.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}\windows-signed
+      - name: Attach SignPath-signed Windows installers to release
+        if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ORGANIZATION_ID != '' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $signedZip = Get-ChildItem "$env:RUNNER_TEMP\windows-signed" -Filter "*.zip" | Select-Object -First 1
+          $outDir = "$env:RUNNER_TEMP\windows-signed-files"
+          New-Item -ItemType Directory -Force $outDir | Out-Null
+          if ($signedZip) {
+            Expand-Archive -Path $signedZip.FullName -DestinationPath $outDir -Force
+          } else {
+            Copy-Item "$env:RUNNER_TEMP\windows-signed\*" $outDir
+          }
+          $files = @(Get-ChildItem $outDir -File | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw "No signed Windows installer files found." }
+          gh release view "${{ github.ref_name }}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "${{ github.ref_name }}" --title "Arxell Speak ${{ github.ref_name }}" --generate-notes $files
+          } else {
+            gh release upload "${{ github.ref_name }}" --clobber $files
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to attach signed Windows installers." }
+      - name: Build Microsoft Store MSIX package
+        if: matrix.platform == 'windows-latest' && vars.MSIX_IDENTITY_NAME != '' && vars.MSIX_PUBLISHER != '' && vars.MSIX_PUBLISHER_DISPLAY_NAME != ''
+        shell: pwsh
+        run: |
+          .\scripts\build-msix.ps1 `
+            -BinaryPath "target\release\arxell-speak.exe" `
+            -IdentityName "${{ vars.MSIX_IDENTITY_NAME }}" `
+            -Publisher "${{ vars.MSIX_PUBLISHER }}" `
+            -PublisherDisplayName "${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}"
+      - name: Upload Microsoft Store MSIX artifact
+        if: matrix.platform == 'windows-latest' && vars.MSIX_IDENTITY_NAME != '' && vars.MSIX_PUBLISHER != '' && vars.MSIX_PUBLISHER_DISPLAY_NAME != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msix-x64
+          path: target\release\bundle\msix\*.msix

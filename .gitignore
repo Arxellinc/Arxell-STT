@@ -11,6 +11,7 @@ src-tauri/gen/
 *.AppImage
 *.dmg
 *.msi
+*.msix
 *.exe
 references/**/*.tar.gz
 
