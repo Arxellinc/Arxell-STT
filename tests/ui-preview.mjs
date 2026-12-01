@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 
 const root = new URL("../ui/", import.meta.url);
 const configuration = {
-  version: 4, history_limit: 10, history_visible: true, accent_hue: 262, model_path: "/models/parakeet.gguf", microphone: "", shortcut: "",
+  version: 4, history_limit: 10, history_visible: true, accent_hue: 262, sounds_enabled: true, model_path: "/models/parakeet.gguf", microphone: "", shortcut: "",
   cancel_key: "Escape",
   advanced: {
     backend: "Auto", cues_enabled: true, vad_gating: true, vad_threshold: .5, speech_hold_ms: 0,

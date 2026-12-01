@@ -94,6 +94,7 @@ const SECTIONS = [
       { path: "advanced.cues_enabled", label: "Voice commands", type: "checkbox" },
       { path: "advanced.smart_formatting", label: "Spoken punctuation & numbers", type: "checkbox" },
       { path: "advanced.spoken_submit_enabled", label: "Voice submit (press Enter)", type: "checkbox" },
+      { path: "sounds_enabled", label: "Enable sounds", type: "checkbox" },
     ],
     advanced: [
       { path: "advanced.vad_gating", label: "Skip silence", type: "checkbox" },
@@ -178,6 +179,7 @@ const TIPS = {
   "advanced.desktop_enabled": "Streams committed dictation directly into the focused third-party app (including browsers, editors, and safe printable text in terminals). Turning this off keeps dictation strictly in-app.",
   "advanced.smart_formatting": "Converts spoken punctuation ('exclamation point', 'question mark', 'new line', 'new paragraph', 'open quote') and spoken numbers ('one two three', 'twenty five dollars') into symbols and digits.",
   "advanced.spoken_submit_enabled": "When Voice commands are enabled, saying 'send', 'submit', 'enter', 'send it', or 'send message' after a pause (followed by at least 1 s of silence) presses Enter in chat/web apps. Resuming speech cancels it; always blocked in terminals.",
+  sounds_enabled: "Plays a short, gentle ascending chime when recording starts and a matching descending chime when recording stops.",
   "advanced.x11_keyboard_enabled": "Opt-in XTest keyboard delivery for X11 sessions (which have no system permission dialog). Focus is verified before each chunk.",
   "desktop-permission": "Grants Wayland keyboard access so Arxell can type into browsers, Electron apps, and terminals. Consent is remembered across restarts.",
   history_limit: "Maximum past transcriptions stored locally on disk. Lowering this permanently trims older entries; Unlimited caps at 10,000.",
@@ -701,6 +703,38 @@ $("#shortcut-label")?.addEventListener("click", () => {
   if (!configuration?.shortcut?.trim() && $("#settings").hidden) {
     $("#settings-toggle").click();
   }
+});
+let audioCtx = null;
+function playCueSound(kind) {
+  if (configuration?.sounds_enabled === false) return;
+  try {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) return;
+    if (!audioCtx) audioCtx = new AudioCtor();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    const now = audioCtx.currentTime + 0.005;
+    // Short, chill two-note chime (~0.21 s): ascending on start, descending on stop.
+    const notes = kind === "start"
+      ? [[523.25, 0, 0.11], [698.46, 0.072, 0.135]]
+      : [[659.25, 0, 0.10], [493.88, 0.072, 0.145]];
+    const peak = kind === "start" ? 0.10 : 0.085;
+    for (const [freq, offset, dur] of notes) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + offset);
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.linearRampToValueAtTime(peak, now + offset + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.01);
+    }
+  } catch { /* ignore when audio output is unavailable */ }
+}
+field("sounds_enabled")?.addEventListener("change", (event) => {
+  if (event.currentTarget.checked) playCueSound("start");
 });
 field("advanced.spoken_submit_enabled")?.addEventListener("change", (event) => {
   if (event.currentTarget.checked) {
@@ -1240,7 +1274,10 @@ function handleSessionEvent(payload) {
   sessionId = payload.session_id;
   revision = payload.revision || revision;
   if (payload.kind === "state") {
+    const wasActive = active;
     active = !["complete", "cancelled", "error"].includes(payload.state);
+    if (payload.state === "listening") playCueSound("start");
+    else if (wasActive && ["complete", "cancelled"].includes(payload.state)) playCueSound("end");
     if (!active) {
       resumePrefix = "";
       resumeOriginal = "";

@@ -35,6 +35,9 @@ pub struct Settings {
     /// Primary accent: 0..=360 color hue (default 262 purple), or 361..=364 grayscale presets.
     #[serde(default = "default_accent_hue")]
     pub accent_hue: u16,
+    /// Play subtle audio cues on recording start and stop.
+    #[serde(default = "default_true")]
+    pub sounds_enabled: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +78,7 @@ impl Default for Settings {
             history_limit: default_history_limit(),
             history_visible: default_history_visible(),
             accent_hue: default_accent_hue(),
+            sounds_enabled: true,
         }
     }
 }
