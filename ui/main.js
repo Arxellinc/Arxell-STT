@@ -191,6 +191,13 @@ const TIPS = {
   "api-token": "Bearer token required by local API clients. Regenerating immediately disconnects existing clients.",
 };
 
+const MODEL_TIPS = {
+  "parakeet-unified-en-0.6b": "High-accuracy English model with strong automatic punctuation and modest system requirements. (Recommended)",
+  "moonshine-streaming-small": "Fast, compact English streaming model (~199 MB). Great balance of speed and accuracy on laptops or CPU-only systems.",
+  "moonshine-streaming-tiny": "Ultra-lightweight, very fast English streaming model (~50 MB). Best for older systems or low-power laptops; slightly lower accuracy than Parakeet.",
+  "parakeet-tdt-0.6b-v3": "High-accuracy multilingual model supporting 25 European languages with automatic language detection and punctuation (~485 MB).",
+};
+
 const HELP_ICON_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.25"/><path fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" d="M6.2 6.2a1.9 1.9 0 1 1 2.7 1.7c-.6.3-.9.7-.9 1.3"/><circle cx="8" cy="11.4" r=".75" fill="currentColor"/></svg>';
 const WARN_ICON_SVG = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 2.2 14.2 13H1.8L8 2.2Z"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="M8 6.1v3.2"/><circle cx="8" cy="11.3" r=".75" fill="currentColor"/></svg>';
 
@@ -430,21 +437,40 @@ function showTip(target) {
   const above = rect.top - tooltip.offsetHeight - 6;
   tooltip.style.top = `${below + tooltip.offsetHeight > window.innerHeight - 8 && above >= 8 ? above : below}px`;
 }
+let pinnedTipTarget = null;
 document.addEventListener("mouseover", (event) => {
   const target = event.target.closest?.("[data-tip]");
   if (target) showTip(target);
 });
 document.addEventListener("mouseout", (event) => {
-  if (event.target.closest?.("[data-tip]")) tooltip.hidden = true;
+  if (event.target.closest?.("[data-tip]") && !pinnedTipTarget) tooltip.hidden = true;
+});
+document.addEventListener("click", (event) => {
+  const badge = event.target.closest?.("#model-help[data-tip]");
+  if (badge) {
+    event.stopPropagation();
+    if (pinnedTipTarget === badge && !tooltip.hidden) {
+      pinnedTipTarget = null;
+      tooltip.hidden = true;
+    } else {
+      pinnedTipTarget = badge;
+      showTip(badge);
+    }
+    return;
+  }
+  if (pinnedTipTarget) {
+    pinnedTipTarget = null;
+    tooltip.hidden = true;
+  }
 });
 document.addEventListener("focusin", (event) => {
   const target = event.target.closest?.("[data-tip]");
   if (target) showTip(target);
 });
 document.addEventListener("focusout", (event) => {
-  if (event.target.closest?.("[data-tip]")) tooltip.hidden = true;
+  if (event.target.closest?.("[data-tip]") && !pinnedTipTarget) tooltip.hidden = true;
 });
-window.addEventListener("scroll", () => { tooltip.hidden = true; }, true);
+window.addEventListener("scroll", () => { pinnedTipTarget = null; tooltip.hidden = true; }, true);
 
 const ALL_ROWS = SECTIONS.flatMap((section) => [...section.rows, ...(section.advanced ?? [])]).filter((entry) => entry.path);
 
@@ -658,6 +684,15 @@ function syncModelDropdowns() {
     const label = selected?.name || loadedModelName || "No model loaded";
     trigger.textContent = label;
     trigger.title = label;
+  }
+  const help = $("#model-help");
+  if (help) {
+    const tip = selected ? (MODEL_TIPS[selected.id] || "Custom local GGUF speech model.") : "";
+    help.hidden = !tip;
+    if (tip) {
+      help.dataset.tip = tip;
+      help.setAttribute("aria-label", tip);
+    }
   }
   if (menu) {
     menu.replaceChildren();
@@ -965,7 +1000,10 @@ document.addEventListener("click", (event) => {
   if (!event.target.closest?.(".model-picker")) closeModelMenu();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") closeModelMenu();
+  if (event.key === "Escape") {
+    closeModelMenu();
+    if (pinnedTipTarget) { pinnedTipTarget = null; tooltip.hidden = true; }
+  }
 });
 $("#settings-form").addEventListener("change", (event) => {
   if (!event.target.closest?.("#settings-groups")) return;
