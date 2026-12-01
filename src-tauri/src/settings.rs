@@ -235,6 +235,8 @@ pub struct AdvancedSettings {
     pub x11_keyboard_enabled: bool,
     #[serde(default = "default_smart_formatting")]
     pub smart_formatting: bool,
+    #[serde(default)]
+    pub spoken_submit_enabled: bool,
 }
 
 fn default_smart_formatting() -> bool {
@@ -266,6 +268,7 @@ impl Default for AdvancedSettings {
             terminal_enabled: true,
             x11_keyboard_enabled: false,
             smart_formatting: true,
+            spoken_submit_enabled: false,
         }
     }
 }

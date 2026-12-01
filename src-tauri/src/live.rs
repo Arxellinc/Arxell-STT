@@ -555,7 +555,15 @@ fn run_inner(
     }?;
     let wall_ms = started.elapsed().as_millis() as u64;
     let cancelled = cancel.load(Ordering::Relaxed) || result.cue == Some(CueAction::Cancel);
-    let action = result.cue.map(|action| format!("{action:?}"));
+    let submit = !cancelled
+        && result.capture_error.is_none()
+        && result.cue == Some(CueAction::EndSubmit)
+        && settings.advanced.spoken_submit_enabled;
+    let action = if submit {
+        Some("Submitted".into())
+    } else {
+        result.cue.map(|action| format!("{action:?}"))
+    };
     emit(
         app,
         SessionEvent::State {
@@ -604,7 +612,7 @@ fn run_inner(
         && result.capture_error.is_none()
         && let Some(stream) = desktop.as_mut()
     {
-        stream.finish(&text);
+        stream.finish_with_submit(&text, submit);
     }
     drop(desktop);
     emit(app, SessionEvent::Final { text, action });
@@ -643,6 +651,7 @@ fn run_gated(
     };
     let mut preroll = VecDeque::new();
     let mut session_text = String::new();
+    let mut segment_stack: Vec<String> = Vec::new();
     let mut pending: Option<(CueAction, String, u64)> = None;
     let mut previous_end_ms: Option<u64> = None;
     let mut last_speech_ms = 0;
@@ -716,7 +725,10 @@ fn run_gated(
                     Some(action) => pending = Some((action, text.to_owned(), last_speech_ms)),
                     None => {
                         let formatted = format_committed(text, settings.advanced.smart_formatting);
-                        append(&mut session_text, &formatted, app);
+                        if !formatted.is_empty() {
+                            segment_stack.push(formatted.clone());
+                            append(&mut session_text, &formatted, app);
+                        }
                     }
                 }
             }
@@ -731,10 +743,57 @@ fn run_gated(
         }
         if let Some((action, text, end_ms)) = pending.take() {
             if input_ms.saturating_sub(end_ms) >= cue.confirm_ms {
-                result.cue = Some(action);
-                break;
+                match action {
+                    CueAction::DeleteLastSegment => {
+                        let old_chars = session_text.chars().count();
+                        segment_stack.pop();
+                        session_text = segment_stack.join(" ");
+                        let deleted = old_chars.saturating_sub(session_text.chars().count());
+                        emit(
+                            app,
+                            SessionEvent::Interim {
+                                text: session_text.clone(),
+                            },
+                        );
+                        if deleted > 0
+                            && let Some(desktop) = desktop
+                        {
+                            desktop.backspace(deleted, &session_text);
+                        }
+                    }
+                    CueAction::DeleteLastWord => {
+                        let old_chars = session_text.chars().count();
+                        let trimmed = session_text.trim_end();
+                        let next = match trimmed.rfind(char::is_whitespace) {
+                            Some(idx) => trimmed[..idx].trim_end().to_owned(),
+                            None => String::new(),
+                        };
+                        let deleted = old_chars.saturating_sub(next.chars().count());
+                        session_text = next;
+                        segment_stack.clear();
+                        if !session_text.is_empty() {
+                            segment_stack.push(session_text.clone());
+                        }
+                        emit(
+                            app,
+                            SessionEvent::Interim {
+                                text: session_text.clone(),
+                            },
+                        );
+                        if deleted > 0
+                            && let Some(desktop) = desktop
+                        {
+                            desktop.backspace(deleted, &session_text);
+                        }
+                    }
+                    other => {
+                        result.cue = Some(other);
+                        break;
+                    }
+                }
+            } else {
+                pending = Some((action, text, end_ms));
             }
-            pending = Some((action, text, end_ms));
         }
         if let Some(desktop) = desktop {
             desktop.publish(&session_text);

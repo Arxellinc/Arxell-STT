@@ -32,8 +32,16 @@ struct KeyRequest {
     reply: mpsc::SyncSender<Result<(), String>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialKey {
+    Return,
+    ShiftReturn,
+    BackSpace,
+}
+
 enum KeyOperation {
     Character(char),
+    Special(SpecialKey),
     Preflight(String),
 }
 
@@ -75,6 +83,10 @@ impl Keyboard {
 
     pub fn type_character(&self, character: char) -> Result<(), String> {
         self.request(KeyOperation::Character(character))
+    }
+
+    pub fn press_special(&self, key: SpecialKey) -> Result<(), String> {
+        self.request(KeyOperation::Special(key))
     }
 
     pub fn preflight_text(&self, text: &str) -> Result<(), String> {
@@ -202,6 +214,32 @@ fn plan_key(keymap: &xkb::Keymap, mods: Modifiers, character: char) -> Option<(u
         }
     }
     None
+}
+
+fn plan_special(
+    keymap: &xkb::Keymap,
+    mods: Modifiers,
+    special: SpecialKey,
+) -> Option<(u32, Vec<u32>)> {
+    if !modifiers_clear(keymap, mods) {
+        return None;
+    }
+    let keys =
+        || (keymap.min_keycode().raw().max(8)..=keymap.max_keycode().raw()).map(xkb::Keycode::new);
+    let mut state = xkb::State::new(keymap);
+    state.update_mask(0, 0, mods.locked, 0, 0, mods.group);
+    let target_sym = match special {
+        SpecialKey::Return | SpecialKey::ShiftReturn => xkb::Keysym::Return,
+        SpecialKey::BackSpace => xkb::Keysym::BackSpace,
+    };
+    let key = keys().find(|k| state.key_get_one_sym(*k) == target_sym)?;
+    let extra = if special == SpecialKey::ShiftReturn {
+        let shift = keys().find(|k| state.key_get_one_sym(*k) == xkb::Keysym::Shift_L)?;
+        vec![shift.raw() - 8]
+    } else {
+        vec![]
+    };
+    Some((key.raw() - 8, extra))
 }
 
 fn mod_mask(keymap: &xkb::Keymap, name: &str) -> u32 {
@@ -365,11 +403,13 @@ impl Link {
         let modifiers = k
             .modifiers
             .ok_or("Wayland keyboard state is not available.")?;
-        let KeyOperation::Character(character) = &request.operation else {
-            return Err("Expected a character request.".into());
+        let (key, modifiers) = match &request.operation {
+            KeyOperation::Character(character) => plan_key(&k.keymap, modifiers, *character)
+                .ok_or("The current Wayland keyboard layout cannot type a dictated character. Transcript retained in Arxell.")?,
+            KeyOperation::Special(special) => plan_special(&k.keymap, modifiers, *special)
+                .ok_or("The current Wayland keyboard layout cannot send that control key.")?,
+            KeyOperation::Preflight(_) => return Err("Expected a key request.".into()),
         };
-        let (key, modifiers) = plan_key(&k.keymap, modifiers, *character)
-            .ok_or("The current Wayland keyboard layout cannot type a dictated character. Transcript retained in Arxell.")?;
         let keyboard = k
             .device
             .interface::<ei::Keyboard>()
@@ -438,7 +478,7 @@ async fn run(
                     // Another serializes our own Shift press/release with the next character.
                     link.sync(blocked).await?;
                     match &request.operation {
-                        KeyOperation::Character(_) => {
+                        KeyOperation::Character(_) | KeyOperation::Special(_) => {
                             link.send(&request)?;
                             link.sync(blocked).await
                         }

@@ -533,6 +533,39 @@ pub fn prepare_keyboard_with_parent(parent: &str) -> Result<(), String> {
         .map_err(|_| "Keyboard permission state failed")? = Some(session);
     Ok(())
 }
+pub use super::eis_keyboard::SpecialKey;
+
+pub fn press_special(session: &Session, key: SpecialKey) -> Result<(), String> {
+    if session.closed.load(Ordering::Acquire) {
+        return Err("Wayland keyboard access was closed. Grant access again in Settings.".into());
+    }
+    if let Some(keyboard) = &session.eis_keyboard {
+        return keyboard.press_special(key);
+    }
+    let keysym: i32 = match key {
+        SpecialKey::Return | SpecialKey::ShiftReturn => 0xff0d,
+        SpecialKey::BackSpace => 0xff08,
+    };
+    let proxy =
+        Proxy::new(&session.connection, SERVICE, PATH, REMOTE).map_err(|e| e.to_string())?;
+    let options: HashMap<&str, Value<'_>> = HashMap::new();
+    let pressed: Result<(), _> = proxy.call(
+        "NotifyKeyboardKeysym",
+        &(&session.path, &options, keysym, 1u32),
+    );
+    let released: Result<(), _> = proxy.call(
+        "NotifyKeyboardKeysym",
+        &(&session.path, &options, keysym, 0u32),
+    );
+    if pressed.is_err() || released.is_err() {
+        *KEYBOARD
+            .lock()
+            .map_err(|_| "Keyboard permission state failed")? = None;
+        return Err("Wayland keyboard access was revoked or delivery was not acknowledged. Grant access again in Settings.".into());
+    }
+    Ok(())
+}
+
 pub fn type_character(session: &Session, c: char) -> Result<(), String> {
     if c.is_control() {
         return Err("Control character refused.".into());

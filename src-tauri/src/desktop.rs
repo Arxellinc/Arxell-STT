@@ -14,6 +14,8 @@ use tauri::{AppHandle, Manager};
 struct Pending {
     text: String,
     finished: bool,
+    submit: bool,
+    backspaces: usize,
     cancel: bool,
 }
 
@@ -105,6 +107,17 @@ impl AppendLedger {
     }
     pub fn acknowledge(&mut self, text: &str) {
         self.sent.push_str(text);
+    }
+    pub fn rewind_chars(&mut self, count: usize) -> usize {
+        let sent_chars = self.sent.chars().count();
+        let actual = count.min(sent_chars);
+        let keep = sent_chars - actual;
+        if let Some((byte_idx, _)) = self.sent.char_indices().nth(keep) {
+            self.sent.truncate(byte_idx);
+        } else if keep == 0 {
+            self.sent.clear();
+        }
+        actual
     }
     pub fn fail(&mut self) {
         self.failed = true;
@@ -220,7 +233,17 @@ pub(crate) fn safe_committed<'a>(text: &'a str, cues: Option<&crate::cue::CueCon
     let Some(cues) = cues else {
         return text;
     };
-    let words = [&cues.end_phrase, &cues.submit_phrase, &cues.cancel_phrase]
+    let phrases = [
+        cues.end_phrase.as_str(),
+        cues.submit_phrase.as_str(),
+        cues.cancel_phrase.as_str(),
+        "send",
+        "submit",
+        "scratch that",
+        "delete that",
+        "delete last word",
+    ];
+    let words = phrases
         .iter()
         .map(|p| crate::cue::normalize(p).split_whitespace().count())
         .max()
@@ -235,7 +258,7 @@ pub(crate) fn safe_committed<'a>(text: &'a str, cues: Option<&crate::cue::CueCon
     for (index, _) in starts {
         let suffix = crate::cue::normalize(&text[index..]);
         if !suffix.is_empty()
-            && [&cues.end_phrase, &cues.submit_phrase, &cues.cancel_phrase]
+            && phrases
                 .iter()
                 .any(|phrase| crate::cue::normalize(phrase).starts_with(&suffix))
         {
@@ -277,10 +300,22 @@ impl DesktopStream {
             ready.notify_one();
         }
     }
-    pub fn finish(&mut self, text: &str) {
+    pub fn backspace(&self, count: usize, new_text: &str) {
+        let (lock, ready) = &*self.shared;
+        if let Ok(mut pending) = lock.lock() {
+            if pending.finished || pending.cancel {
+                return;
+            }
+            pending.backspaces = pending.backspaces.saturating_add(count);
+            pending.text = new_text.to_owned();
+            ready.notify_one();
+        }
+    }
+    pub fn finish_with_submit(&mut self, text: &str, submit: bool) {
         let (lock, ready) = &*self.shared;
         if let Ok(mut pending) = lock.lock() {
             pending.text = text.to_owned();
+            pending.submit = submit;
             pending.finished = true;
             ready.notify_one();
         }
@@ -340,6 +375,12 @@ trait TextTarget {
     }
     fn validate(&self) -> Result<(), String>;
     fn insert(&mut self, text: &str, cancel: &AtomicBool) -> Result<(), String>;
+    fn backspace(&mut self, _count: usize, _cancel: &AtomicBool) -> Result<(), String> {
+        Err("Spoken delete is not supported for this destination.".into())
+    }
+    fn submit(&mut self) -> Result<(), String> {
+        Err("Spoken submit is not supported for this destination.".into())
+    }
 }
 impl TextTarget for crate::platform::Destination {
     fn uses_keyboard(&self) -> bool {
@@ -368,6 +409,26 @@ impl TextTarget for crate::platform::Destination {
     fn insert(&mut self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
         self.insert(text, cancel)
     }
+    fn backspace(&mut self, _count: usize, _cancel: &AtomicBool) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            self.backspace(_count, _cancel)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err("Spoken delete is not supported on this platform yet.".into())
+        }
+    }
+    fn submit(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            self.submit()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err("Spoken submit is not supported on this platform yet.".into())
+        }
+    }
 }
 
 fn run_delivery<T: TextTarget>(
@@ -389,12 +450,12 @@ fn run_delivery<T: TextTarget>(
         message: "Waiting for an editable field…".into(),
     });
     loop {
-        let (text, finished) = {
+        let (text, finished, submit, backspaces) = {
             let mut pending = shared.0.lock().map_err(|_| queue_error())?;
             if pending.cancel || cancel.load(Ordering::Acquire) {
                 return Ok(());
             }
-            if pending.text == ledger.sent && !pending.finished {
+            if pending.text == ledger.sent && pending.backspaces == 0 && !pending.finished {
                 pending = shared
                     .1
                     .wait_timeout(pending, Duration::from_millis(60))
@@ -404,9 +465,10 @@ fn run_delivery<T: TextTarget>(
                     return Ok(());
                 }
             }
-            (pending.text.clone(), pending.finished)
+            let bs = std::mem::take(&mut pending.backspaces);
+            (pending.text.clone(), pending.finished, pending.submit, bs)
         };
-        if finished && text.is_empty() {
+        if finished && text.is_empty() && backspaces == 0 {
             return Ok(());
         }
         if destination.is_none() {
@@ -468,6 +530,21 @@ fn run_delivery<T: TextTarget>(
             continue;
         }
         modifiers_since = None;
+        if backspaces > 0 {
+            let bounded = backspaces.min(ledger.sent.chars().count());
+            if bounded > 0 {
+                if let Err(error) = target.backspace(bounded, cancel) {
+                    ledger.fail();
+                    return Err(DeliveryFailure::stopped(error).progress(
+                        DeliveryStage::Insertion,
+                        &ledger,
+                        &text,
+                        bounded,
+                    ));
+                }
+                ledger.rewind_chars(bounded);
+            }
+        }
         let suffix: String = ledger
             .suffix(&text)
             .map_err(|error| {
@@ -497,6 +574,17 @@ fn run_delivery<T: TextTarget>(
             ledger.acknowledge(&suffix);
         }
         if finished && ledger.sent == text {
+            if submit
+                && !text.is_empty()
+                && let Err(error) = target.submit()
+            {
+                return Err(DeliveryFailure::stopped(error).progress(
+                    DeliveryStage::Insertion,
+                    &ledger,
+                    &text,
+                    0,
+                ));
+            }
             notify(crate::live::SessionEvent::Delivery {
                 state: "complete".into(),
                 message: "Desktop typing complete.".into(),
@@ -668,7 +756,7 @@ mod tests {
             Mutex::new(Pending {
                 text: "test".into(),
                 finished: true,
-                cancel: false,
+                ..Pending::default()
             }),
             Condvar::new(),
         );

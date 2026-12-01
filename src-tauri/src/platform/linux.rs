@@ -568,14 +568,30 @@ impl Destination {
     }
 
     fn type_text(&self, value: &str, cancel: &AtomicBool) -> Result<(), String> {
-        let value = crate::desktop::keyboard_text(value);
+        let allow_newlines = !self.terminal && self.keyboard.is_some();
+        let value: String = if allow_newlines {
+            value
+                .chars()
+                .filter_map(|c| match c {
+                    '\n' => Some('\n'),
+                    '\r' | '\t' | '\u{2028}' | '\u{2029}' => Some(' '),
+                    c if c.is_control() => None,
+                    c => Some(c),
+                })
+                .collect()
+        } else {
+            crate::desktop::keyboard_text(value)
+        };
         // XTest delivers to whatever window the X server has focused; verify
         // that focus still belongs to the captured process before the chunk.
         if self.keyboard.is_none() {
             super::x11_type::verify_focus(self.pid)?;
             super::x11_type::preflight_text(&value, !self.terminal)?;
         } else if let Some(keyboard) = &self.keyboard {
-            keyboard.preflight_text(&value)?;
+            let printable: String = value.chars().filter(|&c| c != '\n').collect();
+            if !printable.is_empty() {
+                keyboard.preflight_text(&printable)?;
+            }
         }
         let mut expected = self.expected.clone();
         let mut caret = self.caret;
@@ -613,7 +629,11 @@ impl Destination {
                 continue;
             }
             if let Some(keyboard) = &self.keyboard {
-                super::portal::type_character(keyboard, c)?;
+                if c == '\n' {
+                    super::portal::press_special(keyboard, super::portal::SpecialKey::ShiftReturn)?;
+                } else {
+                    super::portal::type_character(keyboard, c)?;
+                }
             } else {
                 // Replaces the former consent-free AT-SPI DeviceEventController
                 // transport, which native testing showed delivers nothing.
@@ -705,6 +725,37 @@ impl Destination {
             self.failed = true;
         }
         result
+    }
+
+    pub fn submit(&mut self) -> Result<(), String> {
+        if self.terminal {
+            return Err("Terminal submission is disabled. Press Enter yourself.".into());
+        }
+        self.check()?;
+        if let Some(keyboard) = &self.keyboard {
+            return super::portal::press_special(keyboard, super::portal::SpecialKey::Return);
+        }
+        Err("Spoken submit requires Wayland keyboard access.".into())
+    }
+
+    pub fn backspace(&mut self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.check()?;
+        let Some(keyboard) = &self.keyboard else {
+            return Err("Spoken delete requires Wayland keyboard access.".into());
+        };
+        for _ in 0..count {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Dictation cancelled.".into());
+            }
+            if self.compositor_fallback && super::app_focused() {
+                return Err("Arxell became focused; desktop editing stopped.".into());
+            }
+            super::portal::press_special(keyboard, super::portal::SpecialKey::BackSpace)?;
+        }
+        Ok(())
     }
 
     pub fn activate(&mut self) -> Result<(), String> {

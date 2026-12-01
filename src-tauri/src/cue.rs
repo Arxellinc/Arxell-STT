@@ -10,6 +10,8 @@ pub enum CueAction {
     End,
     EndSubmit,
     Cancel,
+    DeleteLastSegment,
+    DeleteLastWord,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,10 +91,17 @@ impl CueConfig {
         let normalized = normalize(text);
         if normalized == normalize(&self.end_phrase) {
             Some(CueAction::End)
-        } else if normalized == normalize(&self.submit_phrase) {
+        } else if normalized == normalize(&self.submit_phrase)
+            || normalized == "send"
+            || normalized == "submit"
+        {
             Some(CueAction::EndSubmit)
         } else if normalized == normalize(&self.cancel_phrase) {
             Some(CueAction::Cancel)
+        } else if normalized == "scratch that" || normalized == "delete that" {
+            Some(CueAction::DeleteLastSegment)
+        } else if normalized == "delete last word" {
+            Some(CueAction::DeleteLastWord)
         } else {
             None
         }

@@ -32,6 +32,27 @@ const PUNCT_RULES: &[PunctRule] = &[
     },
     // 2-word unambiguous phrases
     PunctRule {
+        phrase: &["new", "paragraph"],
+        symbol: "\n\n",
+        attach: Attach::Both,
+        cap_next: true,
+        guarded_single: false,
+    },
+    PunctRule {
+        phrase: &["new", "line"],
+        symbol: "\n",
+        attach: Attach::Both,
+        cap_next: true,
+        guarded_single: false,
+    },
+    PunctRule {
+        phrase: &["line", "break"],
+        symbol: "\n",
+        attach: Attach::Both,
+        cap_next: true,
+        guarded_single: false,
+    },
+    PunctRule {
         phrase: &["exclamation", "point"],
         symbol: "!",
         attach: Attach::Left,
@@ -878,6 +899,10 @@ mod tests {
         assert_eq!(
             format_text("src forward slash main underscore test"),
             "src/main_test"
+        );
+        assert_eq!(
+            format_text("First line new line second line new paragraph third"),
+            "First line\nSecond line\n\nThird"
         );
     }
 
