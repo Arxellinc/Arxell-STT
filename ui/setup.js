@@ -42,7 +42,16 @@ export class PermissionSetup {
       const report = await this.invoke("setup_status");
       if (sequence !== this.sequence) return;
       this.report = report;
-      if (report.ready) this.lastError = "";
+      if (report.ready) {
+        this.lastError = "";
+        if (this.staleRequirementNotice) {
+          this.staleRequirementNotice = false;
+          const footer = document.querySelector("#message");
+          if (footer?.textContent === "Access checks finished; see the remaining setup requirements.") {
+            this.notice("Required access verified.");
+          }
+        }
+      }
     } catch (error) {
       if (sequence !== this.sequence) return;
       this.report = null; // A failed status query is not permission to record.
@@ -59,7 +68,9 @@ export class PermissionSetup {
     try {
       await this.before();
       this.report = await this.invoke("setup_permissions");
-      this.notice(this.report.ready ? "Required access verified." : "Access checks finished; see the remaining setup requirements.");
+      const accessReady = this.report.ready || !(this.report.checks || []).some(check => check.required && !check.ready && check.id !== "model");
+      this.staleRequirementNotice = !accessReady;
+      this.notice(accessReady ? "Required access verified." : "Access checks finished; see the remaining setup requirements.");
     } catch (error) {
       this.lastError = String(error);
       this.error(this.lastError);
