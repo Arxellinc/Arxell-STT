@@ -19,9 +19,6 @@
       </div>
       <div class="header-actions">
         <span id="mic-meter" class="mic-meter" aria-hidden="true" hidden><i></i><i></i><i></i><i></i></span>
-        <span id="state-label" class="status-light warn" role="status" aria-live="polite" aria-label="Starting" title="Starting">
-          <span id="state-text" class="sr-only">Starting</span>
-        </span>
         <button id="pin-toggle" class="header-icon-button" type="button" aria-label="Keep on top" aria-pressed="false" title="Keep on top">
           <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
             <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/>
@@ -117,6 +114,10 @@
       </section>
     </main>
     <footer>
+      <span id="state-label" class="status-light warn" role="status" aria-live="polite" aria-label="Starting" title="Starting">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="state-text">(starting…)</span>
+      </span>
       <span id="footer-model-status" role="status" aria-live="polite" hidden></span>
       <span id="message" role="status" aria-live="polite" hidden></span>
       <span class="footer-right">

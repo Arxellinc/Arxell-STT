@@ -486,10 +486,25 @@ function showDeliveryFailure(failure = null) {
   }
   panel.hidden = false;
 }
+function shortStateLabel(label) {
+  const lower = String(label || "").toLowerCase();
+  if (lower.includes("in-app")) return "(in-app)";
+  if (lower === "ready") return "(ready)";
+  if (lower.includes("listening") || lower.includes("active")) return "(listening)";
+  if (lower.includes("loading")) return "(loading…)";
+  if (lower.includes("starting")) return "(starting…)";
+  if (lower.includes("stopping")) return "(stopping…)";
+  if (lower.includes("finishing")) return "(finishing…)";
+  if (lower.includes("cancell")) return "(cancelled)";
+  if (lower.includes("setup")) return "(setup)";
+  if (lower.includes("no model")) return "(no model)";
+  if (lower.includes("error") || lower.includes("not ready") || lower.includes("failed")) return "(error)";
+  return `(${lower || "status"})`;
+}
 function state(label, kind = "") {
   const light = $("#state-label");
   const text = $("#state-text");
-  if (text) text.textContent = label;
+  if (text) text.textContent = shortStateLabel(label);
   const tone = kind || (/loading|starting|stopping|finishing|cancell|preview/i.test(label)
     ? "warn"
     : /no model|not ready|error|setup|failed/i.test(label) ? "bad" : "ok");

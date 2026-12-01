@@ -84,9 +84,10 @@ footer { flex-shrink: 0; border-top: 1px solid var(--line); color: var(--muted);
 .header-icon-button { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); line-height: 1; transition: background .12s ease, color .12s ease; }
 .header-icon-button:hover:not(:disabled) { background: var(--control); color: var(--text); }
 .header-icon-button[aria-pressed="true"], .header-icon-button[aria-expanded="true"] { color: var(--violet); background: var(--bubble); }
-#state-label { flex: none; width: 8px; height: 8px; margin-right: 4px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px rgb(74 222 128 / 18%); }
-#state-label.warn { background: var(--warn); box-shadow: 0 0 0 2px rgb(251 191 36 / 18%); }
-#state-label.bad { background: var(--bad); box-shadow: 0 0 0 2px rgb(240 113 120 / 22%); }
+#state-label { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px rgb(74 222 128 / 18%); }
+#state-label.warn .status-dot { background: var(--warn); box-shadow: 0 0 0 2px rgb(251 191 36 / 18%); }
+#state-label.bad .status-dot { background: var(--bad); box-shadow: 0 0 0 2px rgb(240 113 120 / 22%); }
 .mic-meter { display: inline-flex; align-items: center; gap: 2px; height: 14px; margin-right: 4px; }
 .mic-meter i { display: block; width: 2.5px; height: 3px; border-radius: 2px; background: var(--violet); transition: height 75ms ease-out; }
 .icon-button.copied, .rail-button.copied { color: var(--ok) !important; }
