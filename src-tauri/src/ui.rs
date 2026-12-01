@@ -333,13 +333,26 @@ pub fn save_settings(
         crate::app::set_model_status(&app, crate::app::ModelStatus::Missing, None);
     }
     let x11_keyboard = settings.advanced.x11_keyboard_enabled;
+    let theme = settings.theme;
     *current = settings;
     crate::platform::set_x11_keyboard(x11_keyboard);
+    apply_window_theme(&app, theme);
     *state
         .setup_error
         .lock()
         .map_err(|_| "setup lock poisoned")? = None;
     Ok(())
+}
+
+pub fn apply_window_theme(app: &AppHandle, theme: crate::settings::ThemeMode) {
+    if let Some(window) = app.get_webview_window("main") {
+        let native = match theme {
+            crate::settings::ThemeMode::Auto => None,
+            crate::settings::ThemeMode::Dark => Some(tauri::Theme::Dark),
+            crate::settings::ThemeMode::Light => Some(tauri::Theme::Light),
+        };
+        let _ = window.set_theme(native);
+    }
 }
 
 fn configure_api(

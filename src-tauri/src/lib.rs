@@ -101,8 +101,10 @@ pub fn run() {
                 }
             }
             let x11_keyboard = settings.advanced.x11_keyboard_enabled;
+            let theme = settings.theme;
             *state.settings.lock().map_err(|_| "settings lock poisoned")? = settings;
             crate::platform::set_x11_keyboard(x11_keyboard);
+            ui::apply_window_theme(handle, theme);
             // Transcripts are host-owned so a backgrounded or reloaded WebView
             // cannot lose a draft. Failure is reported without blocking dictation.
             let transcript_directory = app.path().app_data_dir()?.join("transcripts");
@@ -129,6 +131,7 @@ pub fn run() {
             // The app should normally never sit without a loaded model.
             live::preload(handle);
             state.activation_ready.store(true, std::sync::atomic::Ordering::Release);
+            indicator::init_window_title(handle);
             if let Err(error) = indicator::install(handle) {
                 eprintln!("arxell: background indicator unavailable: {error}");
             }

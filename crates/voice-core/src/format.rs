@@ -802,6 +802,24 @@ const QUESTION_STARTERS: &[&str] = &[
     "can", "could", "would", "will", "should", "have", "has",
 ];
 
+/// Capitalize the leading word of an utterance unless it looks like a path or
+/// code identifier. Shared by streaming and finalized formatting so leading
+/// capitalization never causes a mid-stream prefix revision.
+pub fn capitalize_sentence_start(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let first_word = trimmed.split_whitespace().next().unwrap_or("");
+    let looks_like_code =
+        first_word.contains('/') || first_word.contains('\\') || first_word.contains('_');
+    if looks_like_code {
+        trimmed.to_owned()
+    } else {
+        capitalize_first_alpha(trimmed)
+    }
+}
+
 /// Ensure a finalized utterance has leading capitalization and terminal
 /// punctuation (`.` or `?` for clear questions) when the recognizer omitted it.
 /// Leaves single-word fragments, paths/identifiers, and already-punctuated text intact.
@@ -813,11 +831,7 @@ pub fn finalize_punctuation(input: &str) -> String {
     let first_word = trimmed.split_whitespace().next().unwrap_or("");
     let looks_like_code =
         first_word.contains('/') || first_word.contains('\\') || first_word.contains('_');
-    let mut out = if looks_like_code {
-        trimmed.to_owned()
-    } else {
-        capitalize_first_alpha(trimmed)
-    };
+    let mut out = capitalize_sentence_start(trimmed);
     let word_count = out.split_whitespace().count();
     let ends_punct = out.ends_with(|c: char| {
         matches!(
@@ -908,6 +922,19 @@ pub fn streaming_safe_prefix(raw: &str) -> &str {
         if is_prefix {
             cut_index -= len;
             break;
+        }
+    }
+
+    // 3. Hold back a trailing context-guarded single-word punctuation rule
+    //    ("period", "comma", "colon") until the next word clarifies whether
+    //    it is prose (e.g. "period of time") or spoken punctuation.
+    if cut_index > 0 {
+        let last = words[cut_index - 1].1.as_str();
+        let is_guarded_single = PUNCT_RULES
+            .iter()
+            .any(|rule| rule.guarded_single && rule.phrase == [last]);
+        if is_guarded_single {
+            cut_index -= 1;
         }
     }
 
@@ -1036,5 +1063,16 @@ mod tests {
         assert_eq!(streaming_safe_prefix("Costs twenty"), "Costs");
         assert_eq!(streaming_safe_prefix("Hello world"), "Hello world");
         assert_eq!(streaming_safe_prefix("one two"), "");
+        assert_eq!(streaming_safe_prefix("Wait period"), "Wait");
+        assert_eq!(streaming_safe_prefix("Wait period of"), "Wait period of");
+    }
+
+    #[test]
+    fn streaming_sentence_start_matches_finalized_prefix() {
+        let streamed =
+            capitalize_sentence_start(&format_text(streaming_safe_prefix("hello world")));
+        let finalized = finalize_punctuation(&format_text("hello world"));
+        assert!(finalized.starts_with(&streamed));
+        assert_eq!(capitalize_sentence_start("src/main_test"), "src/main_test");
     }
 }

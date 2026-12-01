@@ -7,17 +7,29 @@ import { ModelSetup } from "./model-setup.js";
 const $ = (selector) => document.querySelector(selector);
 const invoke = window.__TAURI__?.core?.invoke;
 
-// Follow the desktop light/dark preference, including live changes.
+// Follow the desktop light/dark preference when Theme is set to Auto.
 const darkPreference = window.matchMedia("(prefers-color-scheme: dark)");
-function setTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-}
+let systemTheme = darkPreference.matches ? "dark" : "light";
+let themeMode = "auto";
 const NEUTRAL_ACCENTS = { 361: "black", 362: "dark-grey", 363: "light-grey", 364: "white", 365: "none" };
-let activeAccentValue = 262;
+// null uses the active theme's default (black in dark mode, light grey in light mode).
+let activeAccentValue = null;
+function resolvedTheme() {
+  return themeMode === "auto" ? systemTheme : themeMode;
+}
+function defaultAccentForTheme(theme) {
+  return theme === "light" ? 363 : 361;
+}
 function applyAccentHue(hue) {
-  const numeric = Number(hue);
-  const value = Number.isFinite(numeric) ? Math.max(0, Math.min(365, Math.round(numeric))) : 262;
-  activeAccentValue = value;
+  let value;
+  if (hue === null || hue === undefined || hue === "") {
+    activeAccentValue = null;
+    value = defaultAccentForTheme(resolvedTheme());
+  } else {
+    const numeric = Number(hue);
+    value = Number.isFinite(numeric) ? Math.max(0, Math.min(365, Math.round(numeric))) : defaultAccentForTheme(resolvedTheme());
+    activeAccentValue = value;
+  }
   const neutral = NEUTRAL_ACCENTS[value];
   if (neutral) {
     document.documentElement.dataset.accent = neutral;
@@ -34,15 +46,44 @@ function applyAccentHue(hue) {
     chip.setAttribute("aria-pressed", String(Number(chip.dataset.accentValue) === value));
   });
 }
-setTheme(darkPreference.matches ? "dark" : "light");
-darkPreference.addEventListener("change", (event) => setTheme(event.matches ? "dark" : "light"));
+function applyThemeMode(mode) {
+  themeMode = mode === "dark" || mode === "light" ? mode : "auto";
+  document.documentElement.dataset.theme = resolvedTheme();
+  applyAccentHue(activeAccentValue);
+}
+async function syncSystemTheme() {
+  const windowApi = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (windowApi) {
+    try {
+      const theme = await windowApi.theme();
+      if ((theme === "dark" || theme === "light") && themeMode === "auto") {
+        systemTheme = theme;
+        applyThemeMode(themeMode);
+        return;
+      }
+    } catch {}
+  }
+  if (themeMode === "auto") {
+    systemTheme = darkPreference.matches ? "dark" : "light";
+    applyThemeMode(themeMode);
+  }
+}
+applyThemeMode("auto");
+darkPreference.addEventListener("change", (event) => {
+  if (themeMode !== "auto") return;
+  systemTheme = event.matches ? "dark" : "light";
+  applyThemeMode(themeMode);
+});
 (async () => {
   const windowApi = window.__TAURI__?.window?.getCurrentWindow?.();
   if (!windowApi) return;
   try {
-    const theme = await windowApi.theme();
-    if (theme) setTheme(theme);
-    await windowApi.onThemeChanged(({ payload }) => setTheme(payload));
+    await syncSystemTheme();
+    await windowApi.onThemeChanged(({ payload }) => {
+      if (themeMode !== "auto" || (payload !== "dark" && payload !== "light")) return;
+      systemTheme = payload;
+      applyThemeMode(themeMode);
+    });
   } catch {}
 })();
 const transcript = $("#transcript-text");
@@ -132,6 +173,7 @@ const SECTIONS = [
     id: "appearance-history",
     title: "Appearance & History",
     rows: [
+      { path: "theme", label: "Theme", options: [["auto", "Auto (match system)"], ["dark", "Dark"], ["light", "Light"]] },
       { path: "accent_hue", label: "Accent color", type: "range", min: 0, max: 360, step: 1 },
       { path: "history_limit", label: "History limit", options: [["3", "3"], ["5", "5"], ["10", "10"], ["20", "20"], ["100", "100"], ["0", "Unlimited"]] },
       { custom: "clear-history" },
@@ -184,7 +226,8 @@ const TIPS = {
   "desktop-permission": "Grants Wayland keyboard access so Arxell can type into browsers, Electron apps, and terminals. Consent is remembered across restarts.",
   history_limit: "Maximum past transcriptions stored locally on disk. Lowering this permanently trims older entries; Unlimited caps at 10,000.",
   "clear-history": "Permanently deletes all saved past transcriptions while leaving your current active draft untouched.",
-  accent_hue: "Sets the app's accent color (or grayscale preset) across the active transcript box, active controls, and action buttons.",
+  theme: "Choose Dark mode, Light mode, or Auto to match your system appearance.",
+  accent_hue: "Sets the app's accent color (or grayscale preset) across the active transcript box, active controls, and action buttons. Defaults to Black in dark mode and Light grey in light mode.",
   "advanced.api_enabled": "Starts a local loopback-only WebSocket transcription server for developer tools. Clients cannot control desktop typing.",
   "advanced.api_port": "Localhost TCP port for the local API server. Applies when saved.",
   "advanced.api_max_seconds": "Maximum audio length accepted in a single local API request.",
@@ -797,11 +840,18 @@ field("advanced.spoken_submit_enabled")?.addEventListener("change", (event) => {
     }
   }
 });
+field("theme")?.addEventListener("change", (event) => {
+  applyThemeMode(event.currentTarget.value);
+});
 function showSettings() {
   for (const entry of ALL_ROWS) {
-    if (entry.type === "checkbox") field(entry.path).checked = get(configuration, entry.path);
-    else field(entry.path).value = get(configuration, entry.path);
+    if (entry.path === "accent_hue") continue;
+    const raw = get(configuration, entry.path);
+    if (entry.type === "checkbox") field(entry.path).checked = raw;
+    else if (entry.path === "theme") field(entry.path).value = raw ?? "auto";
+    else field(entry.path).value = raw;
   }
+  applyThemeMode(configuration.theme ?? "auto");
   applyAccentHue(configuration.accent_hue);
   updateShortcutLabel();
   controls();
@@ -812,6 +862,7 @@ function readSettings() {
   for (const entry of ALL_ROWS) {
     const element = field(entry.path);
     const value = entry.path === "accent_hue" ? activeAccentValue
+      : entry.path === "theme" ? (element.value || "auto")
       : entry.path === "shortcut" && shortcutRecorder?.recording ? configuration.shortcut
       : entry.type === "checkbox" ? element.checked : typeof get(next, entry.path) === "number" ? Number(element.value) : element.value.trim();
     set(next, entry.path, value);
@@ -847,7 +898,11 @@ async function saveSettings({ announce = true, force = false } = {}) {
     throw error;
   }
   const limitChanged = configuration.history_limit !== next.history_limit;
+  const themeChanged = configuration.theme !== next.theme;
   configuration = next;
+  if (themeChanged && next.theme === "auto") {
+    await syncSystemTheme();
+  }
   if (limitChanged) queueHistory(async () => {
     await trimHistory(configuration.history_limit);
     await renderHistory();
@@ -1192,6 +1247,7 @@ $("#reset").addEventListener("click", () => action(async () => {
   updateHistoryVisibility();
   queueHistory(async () => { await trimHistory(configuration.history_limit); await renderHistory(); });
   showSettings();
+  await syncSystemTheme();
   invoke("preload_model").catch(() => {});
   await permissionSetup.refresh();
   if (!permissionSetup.ready) setTimeout(() => permissionSetup.run(), 0);

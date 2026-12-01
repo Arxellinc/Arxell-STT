@@ -98,6 +98,7 @@ fn publish_level(
 
 struct RunResult {
     text: String,
+    desktop_text: String,
     cue: Option<CueAction>,
     stable: bool,
     capture_error: Option<String>,
@@ -127,6 +128,7 @@ impl Default for RunResult {
     fn default() -> Self {
         Self {
             text: String::new(),
+            desktop_text: String::new(),
             cue: None,
             stable: true,
             capture_error: None,
@@ -155,10 +157,69 @@ fn format_finalized(text: &str, smart: bool) -> String {
 
 fn format_stream_safe(text: &str, smart: bool) -> String {
     if smart {
-        voice_core::format::format_text(voice_core::format::streaming_safe_prefix(text))
+        let formatted =
+            voice_core::format::format_text(voice_core::format::streaming_safe_prefix(text));
+        voice_core::format::capitalize_sentence_start(&formatted)
     } else {
         text.to_owned()
     }
+}
+
+/// Preserve `published` as an immutable prefix for append-only desktop delivery
+/// while appending newly available words or terminal punctuation from `next`.
+/// Never rewrites already-published text.
+fn monotonic_desktop_extension(published: &str, next: &str) -> String {
+    if published.is_empty() || next.starts_with(published) {
+        return next.to_owned();
+    }
+    let published_words = published.split_whitespace().count();
+    let mut next_spans: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    for word in next.split_whitespace() {
+        if let Some(rel) = next[pos..].find(word) {
+            let start = pos + rel;
+            let end = start + word.len();
+            next_spans.push((start, end));
+            pos = end;
+        }
+    }
+    if next_spans.len() < published_words {
+        return published.to_owned();
+    }
+    let mut out = published.to_owned();
+    if published_words > 0 {
+        let (b_start, b_end) = next_spans[published_words - 1];
+        let boundary_word = &next[b_start..b_end];
+        let pub_last = published.split_whitespace().last().unwrap_or("");
+        if let Some(word_tail) = boundary_word.strip_prefix(pub_last)
+            && !word_tail.is_empty()
+        {
+            out.push_str(word_tail);
+        } else {
+            let pub_ends_punct = out.ends_with(|c: char| {
+                matches!(
+                    c,
+                    '.' | '!' | '?' | ',' | ';' | ':' | '"' | '\'' | ')' | ']'
+                )
+            });
+            if !pub_ends_punct
+                && let Some(tail) = boundary_word.chars().last()
+                && matches!(tail, '.' | '!' | '?')
+            {
+                out.push(tail);
+            }
+        }
+    }
+    if next_spans.len() > published_words {
+        let suffix = next[next_spans[published_words].0..].trim_end();
+        if !suffix.is_empty() {
+            if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                out.push(' ');
+            }
+            out.push_str(suffix);
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +242,7 @@ struct ContinuousHooks<'a> {
     recent_audio: VecDeque<AudioFrame>,
     recent_ms: u64,
     desktop: Option<&'a DesktopStream>,
+    desktop_published: String,
     cue_config: crate::cue::CueConfig,
 }
 
@@ -232,7 +294,12 @@ impl StreamHooks for ContinuousHooks<'_> {
                 committed,
                 self.cues_enabled.then_some(&self.cue_config),
             );
-            desktop.publish(&format_stream_safe(safe, self.smart_formatting));
+            let candidate = format_stream_safe(safe, self.smart_formatting);
+            let next = monotonic_desktop_extension(&self.desktop_published, &candidate);
+            if next != self.desktop_published {
+                self.desktop_published = next;
+                desktop.publish(&self.desktop_published);
+            }
         }
         let raw = format!("{committed}{tentative}");
         let text = format_committed(&raw, self.smart_formatting);
@@ -256,6 +323,8 @@ struct SegmentHooks<'a> {
     microphone: &'a mut Microphone,
     app: &'a AppHandle,
     prefix: &'a str,
+    desktop_prefix: &'a str,
+    desktop_segment: String,
     stop: &'a Arc<AtomicBool>,
     cancel: &'a Arc<AtomicBool>,
     boundary_ms: u64,
@@ -307,8 +376,12 @@ impl StreamHooks for SegmentHooks<'_> {
     fn on_text(&mut self, _input_ms: i64, committed: &str, tentative: &str) {
         if let Some(desktop) = self.desktop {
             let safe = crate::desktop::safe_committed(committed, self.cue_config);
-            let formatted = format_stream_safe(safe, self.smart_formatting);
-            desktop.publish(&join(&[self.prefix, &formatted]));
+            let candidate = format_stream_safe(safe, self.smart_formatting);
+            let next_segment = monotonic_desktop_extension(&self.desktop_segment, &candidate);
+            if next_segment != self.desktop_segment {
+                self.desktop_segment = next_segment;
+                desktop.publish(&join(&[self.desktop_prefix, &self.desktop_segment]));
+            }
         }
         let current = format_committed(&join(&[committed, tentative]), self.smart_formatting);
         emit(
@@ -659,11 +732,16 @@ fn run_inner(
     } else {
         result.text
     };
+    let desktop_text = if cancelled {
+        String::new()
+    } else {
+        result.desktop_text
+    };
     if !cancelled
         && result.capture_error.is_none()
         && let Some(stream) = desktop.as_mut()
     {
-        stream.finish_with_submit(&text, submit);
+        stream.finish_with_submit(&desktop_text, submit);
     }
     drop(desktop);
     emit(app, SessionEvent::Final { text, action });
@@ -733,6 +811,7 @@ fn run_hold_batch(
             },
         );
     }
+    result.desktop_text = formatted.clone();
     result.text = formatted;
     Ok(result)
 }
@@ -762,7 +841,9 @@ fn run_gated(
     };
     let mut preroll = VecDeque::new();
     let mut session_text = String::new();
+    let mut desktop_text = String::new();
     let mut segment_stack: Vec<String> = Vec::new();
+    let mut desktop_segments: Vec<String> = Vec::new();
     let mut pending: Option<(CueAction, String, u64)> = None;
     let mut previous_end_ms: Option<u64> = None;
     let mut last_speech_ms = 0;
@@ -796,6 +877,8 @@ fn run_gated(
                 if !formatted.is_empty() {
                     segment_stack.push(formatted.clone());
                     append(&mut session_text, &formatted, app);
+                    desktop_segments.push(formatted.clone());
+                    append_plain(&mut desktop_text, &formatted);
                 }
             }
             let start_ms = frame.t_start_ms;
@@ -807,6 +890,8 @@ fn run_gated(
                 microphone: &mut microphone,
                 app,
                 prefix: &session_text,
+                desktop_prefix: &desktop_text,
+                desktop_segment: String::new(),
                 stop,
                 cancel,
                 boundary_ms: boundary,
@@ -832,6 +917,7 @@ fn run_gated(
             previous_end_ms = Some(hooks.end_ms);
             let duration_ms = hooks.end_ms.saturating_sub(start_ms);
             result.capture_error = hooks.capture_error.take();
+            let streamed_segment = hooks.desktop_segment;
             result.segments += 1;
             result.fed_ms += outcome.fed_ms;
             result.max_feed_ms = result.max_feed_ms.max(outcome.max_feed_ms);
@@ -846,15 +932,30 @@ fn run_gated(
                     None
                 };
                 match action {
-                    Some(action) => pending = Some((action, text.to_owned(), last_speech_ms)),
+                    Some(action) => {
+                        if !streamed_segment.is_empty() {
+                            desktop_segments.push(streamed_segment.clone());
+                            append_plain(&mut desktop_text, &streamed_segment);
+                        }
+                        pending = Some((action, text.to_owned(), last_speech_ms));
+                    }
                     None => {
                         let formatted = format_finalized(text, settings.advanced.smart_formatting);
                         if !formatted.is_empty() {
                             segment_stack.push(formatted.clone());
                             append(&mut session_text, &formatted, app);
                         }
+                        let desktop_seg =
+                            monotonic_desktop_extension(&streamed_segment, &formatted);
+                        if !desktop_seg.is_empty() {
+                            desktop_segments.push(desktop_seg.clone());
+                            append_plain(&mut desktop_text, &desktop_seg);
+                        }
                     }
                 }
+            } else if !streamed_segment.is_empty() {
+                desktop_segments.push(streamed_segment.clone());
+                append_plain(&mut desktop_text, &streamed_segment);
             }
         } else {
             preroll.push_back(frame);
@@ -876,30 +977,31 @@ fn run_gated(
             if input_ms.saturating_sub(end_ms) >= required_confirm {
                 match action {
                     CueAction::DeleteLastSegment => {
-                        let old_chars = session_text.chars().count();
                         segment_stack.pop();
                         session_text = segment_stack.join(" ");
-                        let deleted = old_chars.saturating_sub(session_text.chars().count());
                         emit(
                             app,
                             SessionEvent::Interim {
                                 text: session_text.clone(),
                             },
                         );
+                        let old_desktop_chars = desktop_text.chars().count();
+                        desktop_segments.pop();
+                        desktop_text = desktop_segments.join(" ");
+                        let deleted =
+                            old_desktop_chars.saturating_sub(desktop_text.chars().count());
                         if deleted > 0
                             && let Some(desktop) = desktop
                         {
-                            desktop.backspace(deleted, &session_text);
+                            desktop.backspace(deleted, &desktop_text);
                         }
                     }
                     CueAction::DeleteLastWord => {
-                        let old_chars = session_text.chars().count();
                         let trimmed = session_text.trim_end();
                         let next = match trimmed.rfind(char::is_whitespace) {
                             Some(idx) => trimmed[..idx].trim_end().to_owned(),
                             None => String::new(),
                         };
-                        let deleted = old_chars.saturating_sub(next.chars().count());
                         session_text = next;
                         segment_stack.clear();
                         if !session_text.is_empty() {
@@ -911,10 +1013,22 @@ fn run_gated(
                                 text: session_text.clone(),
                             },
                         );
+                        let old_desktop_chars = desktop_text.chars().count();
+                        let d_trimmed = desktop_text.trim_end();
+                        let d_next = match d_trimmed.rfind(char::is_whitespace) {
+                            Some(idx) => d_trimmed[..idx].trim_end().to_owned(),
+                            None => String::new(),
+                        };
+                        let deleted = old_desktop_chars.saturating_sub(d_next.chars().count());
+                        desktop_text = d_next;
+                        desktop_segments.clear();
+                        if !desktop_text.is_empty() {
+                            desktop_segments.push(desktop_text.clone());
+                        }
                         if deleted > 0
                             && let Some(desktop) = desktop
                         {
-                            desktop.backspace(deleted, &session_text);
+                            desktop.backspace(deleted, &desktop_text);
                         }
                     }
                     other => {
@@ -927,7 +1041,7 @@ fn run_gated(
             }
         }
         if let Some(desktop) = desktop {
-            desktop.publish(&session_text);
+            desktop.publish(&desktop_text);
         }
         let inactivity_ms = if last_speech_ms == 0 && desktop.is_some() {
             15_000
@@ -944,8 +1058,10 @@ fn run_gated(
     if let Some((_, text, _)) = pending.take() {
         let formatted = format_finalized(&text, settings.advanced.smart_formatting);
         append(&mut session_text, &formatted, app);
+        append_plain(&mut desktop_text, &formatted);
     }
     result.text = session_text;
+    result.desktop_text = desktop_text;
     Ok(result)
 }
 
@@ -961,14 +1077,21 @@ fn utterance_ended(
         || input_ms >= max_ms
 }
 
+fn append_plain(target: &mut String, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if !target.is_empty() {
+        target.push(' ');
+    }
+    target.push_str(text);
+}
+
 fn append(session_text: &mut String, text: &str, app: &AppHandle) {
     if text.is_empty() {
         return;
     }
-    if !session_text.is_empty() {
-        session_text.push(' ');
-    }
-    session_text.push_str(text);
+    append_plain(session_text, text);
     emit(
         app,
         SessionEvent::Interim {
@@ -1009,6 +1132,7 @@ fn run_continuous(
         recent_audio: VecDeque::new(),
         recent_ms: settings.advanced.cue.max_cue_ms + settings.advanced.cue.confirm_ms + 1_000,
         desktop,
+        desktop_published: String::new(),
         cue_config: settings.advanced.cue.clone(),
     };
     let outcome = engine.run_stream_cancellable(&mut hooks, preset, abort)?;
@@ -1054,8 +1178,10 @@ fn run_continuous(
         outcome.final_text
     };
     let text = format_finalized(&raw_text, settings.advanced.smart_formatting);
+    let desktop_text = monotonic_desktop_extension(&hooks.desktop_published, &text);
     Ok(RunResult {
         text,
+        desktop_text,
         cue,
         stable,
         capture_error: hooks.capture_error.take(),
@@ -1291,5 +1417,35 @@ mod tests {
             ..cue
         };
         assert!(embedded.duration_ms() > config.max_cue_ms);
+    }
+
+    #[test]
+    fn desktop_extension_stays_monotonic_across_minor_revisions() {
+        assert_eq!(monotonic_desktop_extension("", "Hello"), "Hello");
+        assert_eq!(
+            monotonic_desktop_extension("Hello world", "Hello world."),
+            "Hello world."
+        );
+        // Earlier comma insertion or casing tweak must not abort delivery.
+        assert_eq!(
+            monotonic_desktop_extension("Hello world", "Hello, world."),
+            "Hello world."
+        );
+        assert_eq!(
+            monotonic_desktop_extension("Hello world", "Hello, world and more"),
+            "Hello world and more"
+        );
+        assert_eq!(
+            monotonic_desktop_extension("Hello inter", "Hello, interesting work"),
+            "Hello interesting work"
+        );
+        assert_eq!(
+            monotonic_desktop_extension("Hello world", "Hello"),
+            "Hello world"
+        );
+        let streamed = format_stream_safe("hello world", true);
+        let finalized = format_finalized("hello world", true);
+        assert_eq!(streamed, "Hello world");
+        assert!(finalized.starts_with(&streamed));
     }
 }

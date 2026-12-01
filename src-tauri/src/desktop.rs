@@ -138,7 +138,7 @@ pub(crate) fn keyboard_text(text: &str) -> String {
 
 /// Acknowledges one exact insertion without assuming the caret's byte offset.
 /// Used only when an accessibility provider exposes the complete field value.
-#[cfg(any(target_os = "windows", target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn is_insertion(before: &str, after: &str, inserted: &str) -> bool {
     if before.len().checked_add(inserted.len()) != Some(after.len()) {
         return false;
@@ -166,64 +166,6 @@ pub(crate) fn is_insertion(before: &str, after: &str, inserted: &str) -> bool {
         .chain(std::iter::once(before.len()))
         .filter(|i| *i >= start && *i <= prefix)
         .any(|i| after[i..].strip_prefix(inserted) == Some(&before[i..]))
-}
-
-/// An immutable observation of a Windows field. UI Automation ranges are
-/// provider-owned and may move as the document changes; never keep a range as
-/// the session's expected caret. The offset is a byte boundary in `text`.
-#[cfg(any(target_os = "windows", test))]
-#[derive(PartialEq, Eq)]
-pub(crate) struct WindowsFieldSnapshot {
-    pub text: String,
-    pub caret: Option<usize>,
-}
-
-#[cfg(any(target_os = "windows", test))]
-impl WindowsFieldSnapshot {
-    pub fn await_acknowledgement(
-        &self,
-        inserted: &str,
-        timeout: Duration,
-        mut observe: impl FnMut() -> Result<Option<Self>, String>,
-    ) -> Result<Self, String> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Some(after) = observe()?
-                && self.acknowledges(&after, inserted)
-            {
-                return Ok(after);
-            }
-            if Instant::now() >= deadline {
-                return Err("Windows did not confirm the typed text at the destination.".into());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn acknowledges(&self, after: &Self, inserted: &str) -> bool {
-        match (self.caret, after.caret) {
-            (Some(before), Some(end)) => {
-                before.checked_add(inserted.len()) == Some(end)
-                    && self.text.get(..before) == after.text.get(..before)
-                    && after.text.get(before..end) == Some(inserted)
-                    && self.text.get(before..) == after.text.get(end..)
-            }
-            // Some writable controls expose ValuePattern but no caret. Keep
-            // exact value acknowledgement for those, without inventing one.
-            (None, None) => is_insertion(&self.text, &after.text, inserted),
-            _ => false,
-        }
-    }
-
-    pub fn validate(&self, current: &Self) -> Result<(), String> {
-        if self.text != current.text {
-            return Err("Destination was edited outside dictation.".into());
-        }
-        if self.caret != current.caret {
-            return Err("Destination cursor moved.".into());
-        }
-        Ok(())
-    }
 }
 
 /// Retain a possible spoken-control suffix until it is confirmed as ordinary
@@ -837,57 +779,6 @@ mod tests {
         assert!(is_insertion("héllo", "hé世界llo", "世界"));
         assert!(!is_insertion("hello", "HELLO world", " world"));
         assert!(!is_insertion("abc", "abX", "X"));
-    }
-    #[test]
-    fn windows_waits_for_both_text_and_caret_across_successive_batches() {
-        let field = |text: &str, caret| WindowsFieldSnapshot {
-            text: text.into(),
-            caret,
-        };
-        let before = field("pré: tail", Some("pré:".len()));
-        let first = field("pré: 世界🌎 tail", Some("pré: 世界🌎".len()));
-        let stale_caret = field(&first.text, before.caret);
-        assert!(!before.acknowledges(&stale_caret, " 世界🌎"));
-        assert!(first.validate(&stale_caret).is_err());
-        let mut observations = [Some(stale_caret), None, Some(first)].into_iter();
-        let acknowledged = before
-            .await_acknowledgement(" 世界🌎", Duration::from_secs(2), || {
-                Ok(observations.next().expect("no further samples"))
-            })
-            .unwrap();
-        assert!(observations.next().is_none());
-        let second = field("pré: 世界🌎 encore tail", Some("pré: 世界🌎 encore".len()));
-        assert!(acknowledged.acknowledges(&second, " encore"));
-        assert!(!acknowledged.acknowledges(&second, " another"));
-    }
-
-    #[test]
-    fn windows_rejects_wrong_insertion_position_or_changed_destination_text() {
-        let before = WindowsFieldSnapshot {
-            text: "ab".into(),
-            caret: Some(1),
-        };
-        let wrong_position = WindowsFieldSnapshot {
-            text: "abX".into(),
-            caret: Some(3),
-        };
-        assert!(!before.acknowledges(&wrong_position, "X"));
-        assert!(before.validate(&wrong_position).is_err());
-        assert!(
-            before
-                .await_acknowledgement("X", Duration::ZERO, || Ok(None))
-                .is_err()
-        );
-        let value_only = WindowsFieldSnapshot {
-            caret: None,
-            ..before
-        };
-        let after = WindowsFieldSnapshot {
-            caret: None,
-            ..wrong_position
-        };
-        assert!(value_only.acknowledges(&after, "X"));
-        assert!(!value_only.acknowledges(&after, "Y"));
     }
 
     #[test]

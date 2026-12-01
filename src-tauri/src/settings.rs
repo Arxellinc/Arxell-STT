@@ -32,12 +32,25 @@ pub struct Settings {
     pub history_limit: u32,
     #[serde(default = "default_history_visible")]
     pub history_visible: bool,
-    /// Primary accent: 0..=360 color hue (default 262 purple), 361..=364 grayscale, 365 none.
-    #[serde(default = "default_accent_hue")]
-    pub accent_hue: u16,
+    /// UI color theme: auto (match system), dark, or light.
+    #[serde(default)]
+    pub theme: ThemeMode,
+    /// Primary accent: 0..=360 color hue, 361..=364 grayscale, 365 none, or None
+    /// to use the active theme's default (black in dark mode, light grey in light mode).
+    #[serde(default)]
+    pub accent_hue: Option<u16>,
     /// Play subtle audio cues on recording start and stop.
     #[serde(default = "default_true")]
     pub sounds_enabled: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Auto,
+    Dark,
+    Light,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,10 +67,6 @@ fn default_history_limit() -> u32 {
 
 fn default_history_visible() -> bool {
     true
-}
-
-fn default_accent_hue() -> u16 {
-    262
 }
 
 fn default_cancel_key() -> String {
@@ -77,7 +86,8 @@ impl Default for Settings {
             cancel_key: default_cancel_key(),
             history_limit: default_history_limit(),
             history_visible: default_history_visible(),
-            accent_hue: default_accent_hue(),
+            theme: ThemeMode::Auto,
+            accent_hue: None,
             sounds_enabled: true,
         }
     }
@@ -115,7 +125,7 @@ impl Settings {
         if ![0, 3, 5, 10, 20, 100].contains(&self.history_limit) {
             return Err("history limit must be 3, 5, 10, 20, 100 or unlimited".into());
         }
-        if self.accent_hue > 365 {
+        if self.accent_hue.is_some_and(|hue| hue > 365) {
             return Err("accent hue must be between 0 and 365".into());
         }
         self.advanced.validate()
@@ -613,6 +623,26 @@ mod tests {
     #[test]
     fn default_is_valid() {
         assert!(AdvancedSettings::default().validate().is_ok());
+    }
+
+    #[test]
+    fn theme_and_accent_defaults_and_validation() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.theme, ThemeMode::Auto);
+        assert_eq!(settings.accent_hue, None);
+        settings.validate().unwrap();
+        settings.theme = ThemeMode::Dark;
+        settings.accent_hue = Some(361);
+        settings.validate().unwrap();
+        settings.accent_hue = Some(366);
+        assert!(settings.validate().is_err());
+        // Legacy settings with explicit numeric accent_hue and no theme still load.
+        let legacy: Settings = serde_json::from_str(
+            r#"{"version":4,"model_path":"m.gguf","accent_hue":262,"advanced":{}}"#,
+        )
+        .expect("decode legacy theme/accent");
+        assert_eq!(legacy.theme, ThemeMode::Auto);
+        assert_eq!(legacy.accent_hue, Some(262));
     }
 
     #[test]

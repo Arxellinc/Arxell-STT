@@ -46,13 +46,33 @@ pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn version_window_title() -> String {
+    format!("{} v{}", crate::app::APP_NAME, crate::app::VERSION)
+}
+
+pub fn init_window_title(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_title(&version_window_title());
+    }
+}
+
 pub fn update(app: &AppHandle, status: &str) {
     // Status only: never put transcript/field contents in shell metadata.
     let label = format!("Arxell Speak · {status}");
     if let Some(tray) = app.tray_by_id("voice-status") {
         let _ = tray.set_tooltip(Some(&label));
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_title(&label);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_title_includes_app_name_and_version() {
+        assert_eq!(
+            version_window_title(),
+            format!("{} v{}", crate::app::APP_NAME, crate::app::VERSION)
+        );
     }
 }
