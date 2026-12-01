@@ -62,6 +62,40 @@ pub enum SessionEvent {
     },
 }
 
+fn frame_rms(pcm: &[f32]) -> f32 {
+    if pcm.is_empty() {
+        return 0.0;
+    }
+    let sum: f32 = pcm.iter().map(|&s| s * s).sum();
+    (sum / pcm.len() as f32).sqrt()
+}
+
+fn publish_level(
+    app: &AppHandle,
+    frame: &AudioFrame,
+    last_emit: &mut Instant,
+    silent_warned: &mut bool,
+    had_speech: bool,
+) {
+    let rms = frame_rms(&frame.pcm);
+    if !had_speech && !*silent_warned && frame.t_end_ms >= 4_000 && rms < 0.002 {
+        *silent_warned = true;
+        emit(
+            app,
+            SessionEvent::Warning {
+                message:
+                    "No audio detected — check that your microphone is unmuted and selected in Settings."
+                        .into(),
+            },
+        );
+    }
+    if last_emit.elapsed() >= std::time::Duration::from_millis(80) {
+        *last_emit = Instant::now();
+        let level = (rms * 14.0).clamp(0.0, 1.0);
+        let _ = app.emit("session-level", level);
+    }
+}
+
 struct RunResult {
     text: String,
     cue: Option<CueAction>,
@@ -651,6 +685,9 @@ fn run_hold_batch(
     let max_ms = settings.advanced.max_session_seconds * 1_000;
     let mut pcm: Vec<f32> = Vec::new();
     let mut result = RunResult::default();
+    let mut last_level = Instant::now();
+    let mut silent_warned = false;
+    let mut had_speech = false;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(result);
@@ -663,6 +700,10 @@ fn run_hold_batch(
                 break;
             }
         };
+        if frame.speech {
+            had_speech = true;
+        }
+        publish_level(app, &frame, &mut last_level, &mut silent_warned, had_speech);
         pcm.extend_from_slice(&frame.pcm);
         if frame.t_end_ms >= max_ms {
             break;
@@ -718,6 +759,8 @@ fn run_gated(
     let mut pending: Option<(CueAction, String, u64)> = None;
     let mut previous_end_ms: Option<u64> = None;
     let mut last_speech_ms = 0;
+    let mut last_level = Instant::now();
+    let mut silent_warned = false;
     let max_ms = settings.advanced.max_session_seconds * 1_000;
 
     loop {
@@ -732,6 +775,13 @@ fn run_gated(
                 break;
             }
         };
+        publish_level(
+            app,
+            &frame,
+            &mut last_level,
+            &mut silent_warned,
+            last_speech_ms > 0 || frame.speech,
+        );
         let mut input_ms = frame.t_end_ms;
         if frame.speech {
             if let Some((_, text, _)) = pending.take() {

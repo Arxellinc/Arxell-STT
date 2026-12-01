@@ -177,6 +177,7 @@ pub fn run() {
             ui::transcript_replace_draft,
             ui::transcript_trim_history,
             ui::transcript_clear_history,
+            ui::transcript_delete_entry,
             ui::transcript_import,
             ui::model_catalogue,
             ui::model_status,

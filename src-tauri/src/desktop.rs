@@ -413,25 +413,11 @@ impl TextTarget for crate::platform::Destination {
     fn insert(&mut self, text: &str, cancel: &AtomicBool) -> Result<(), String> {
         self.insert(text, cancel)
     }
-    fn backspace(&mut self, _count: usize, _cancel: &AtomicBool) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
-        {
-            self.backspace(_count, _cancel)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Err("Spoken delete is not supported on this platform yet.".into())
-        }
+    fn backspace(&mut self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
+        self.backspace(count, cancel)
     }
     fn submit(&mut self) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
-        {
-            self.submit()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Err("Spoken submit is not supported on this platform yet.".into())
-        }
+        self.submit()
     }
 }
 

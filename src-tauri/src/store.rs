@@ -381,6 +381,18 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_entry(&self, id: u64) -> Result<(), String> {
+        let mut inner = self.lock()?;
+        let mut next = inner.state.clone();
+        let before = next.history.len();
+        next.history.retain(|entry| entry.id != id);
+        if next.history.len() != before {
+            inner.compact(&next)?;
+            inner.state = next;
+        }
+        Ok(())
+    }
+
     /// One-time import from the previous WebView IndexedDB store. It refuses
     /// to merge into an existing host store: the caller must migrate before
     /// writing a new draft.

@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Arxell Speak — 0.1.2-rc.6 Internal Test Preview",
+        "title": "Arxell Speak",
         "width": 720,
         "height": 520,
         "resizable": true

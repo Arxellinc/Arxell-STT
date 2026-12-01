@@ -313,6 +313,59 @@ impl Destination {
         }
         Ok(())
     }
+
+    pub fn submit(&mut self) -> Result<(), String> {
+        if self.terminal {
+            return Err("Terminal submission is disabled. Press Enter yourself.".into());
+        }
+        self.check_focus()?;
+        if modifiers_down() {
+            return Err("Keyboard modifiers changed before submit.".into());
+        }
+        // kVK_Return = 0x24
+        let down = Cf::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0x24, true) })?;
+        let up = Cf::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0x24, false) })?;
+        unsafe {
+            CGEventSetFlags(down.0, 0);
+            CGEventSetFlags(up.0, 0);
+            CGEventPostToPid(self.pid, down.0);
+            CGEventPostToPid(self.pid, up.0);
+        }
+        Ok(())
+    }
+
+    pub fn backspace(&mut self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
+        if count == 0 {
+            return Ok(());
+        }
+        for _ in 0..count {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Dictation cancelled.".into());
+            }
+            self.check_focus()?;
+            if modifiers_down() {
+                return Err("Keyboard modifiers changed during delete.".into());
+            }
+            // kVK_Delete (BackSpace) = 0x33
+            let down =
+                Cf::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0x33, true) })?;
+            let up = Cf::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0x33, false) })?;
+            unsafe {
+                CGEventSetFlags(down.0, 0);
+                CGEventSetFlags(up.0, 0);
+                CGEventPostToPid(self.pid, down.0);
+                CGEventPostToPid(self.pid, up.0);
+            }
+        }
+        if self.expected.is_some() {
+            std::thread::sleep(Duration::from_millis(30));
+            if let Ok(after) = self.element.attribute("AXValue").and_then(|v| v.text()) {
+                self.expected = Some(after);
+                self.caret = self.element.range().ok();
+            }
+        }
+        Ok(())
+    }
 }
 pub fn modifiers_down() -> bool {
     unsafe { CGEventSourceFlagsState(1) & ((1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)) != 0 }

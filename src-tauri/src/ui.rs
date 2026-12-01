@@ -462,6 +462,11 @@ pub fn transcript_clear_history(state: State<'_, AppState>) -> Result<(), String
     with_transcripts(&state, |store| store.clear_history())
 }
 
+#[tauri::command]
+pub fn transcript_delete_entry(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    with_transcripts(&state, |store| store.delete_entry(id))
+}
+
 /// One-time import of the previous WebView IndexedDB store. Refuses to merge
 /// into a host store that already contains a draft or history.
 #[tauri::command]

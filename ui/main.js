@@ -1,4 +1,4 @@
-import { clearHistory, loadDraft, loadHistory, replaceDraft, saveDraft, trimHistory } from "./history.js";
+import { clearHistory, deleteHistoryEntry, loadDraft, loadHistory, replaceDraft, saveDraft, trimHistory } from "./history.js";
 import { ShortcutRecorder } from "./shortcut.js";
 import { PermissionSetup } from "./setup.js";
 import { TranscriptRecovery } from "./recovery.js";
@@ -436,7 +436,9 @@ function message(text = "", error = false) {
     element.title += ` [${failure.stage}: ${failure.accepted_characters ?? 0} accepted by transport; ${failure.uncertain_characters ?? 0} uncertain; ${failure.unattempted_characters ?? 0} not attempted at failure]`;
   }
   element.hidden = !element.textContent;
-  element.classList.toggle("error", error || Boolean(failure));
+  const softNotice = Boolean(failure && failure.stage === "discovery" && !/grant (keyboard )?access|keyboard access/i.test(failure.detail || ""));
+  element.classList.toggle("error", error || (Boolean(failure) && !softNotice));
+  element.classList.toggle("notice", softNotice);
 }
 function showDeliveryFailure(failure = null) {
   deliveryFailure = failure;
@@ -546,6 +548,11 @@ function controls() {
   $("#download").disabled = downloading;
   $("#cancel-download").hidden = !downloading;
   field("advanced.desktop_enabled").disabled = !desktopAvailable;
+  if (!active) updateMicMeter(0);
+  else {
+    const meter = $("#mic-meter");
+    if (meter) meter.hidden = false;
+  }
   shortcutRecorder?.sync();
 }
 
@@ -568,11 +575,42 @@ function formatShortcut(value) {
   const parts = String(value || "").split("+").map((part) => part.trim()).filter(Boolean);
   return parts.length ? parts.join(" + ") : "None";
 }
+function updateMicMeter(level = 0) {
+  const meter = $("#mic-meter");
+  if (!meter) return;
+  meter.hidden = !active;
+  if (!active) return;
+  const weights = [0.55, 1.0, 0.85, 0.45];
+  meter.querySelectorAll("i").forEach((bar, idx) => {
+    const h = Math.max(3, Math.round(3 + level * weights[idx] * 11));
+    bar.style.height = `${h}px`;
+  });
+}
+
 function updateShortcutLabel() {
   const label = $("#shortcut-label");
   if (!label) return;
-  label.textContent = `Transcription Shortcut: ${formatShortcut(configuration?.shortcut)}`;
+  const configured = Boolean(configuration?.shortcut?.trim());
+  label.textContent = configured
+    ? `Shortcut: ${formatShortcut(configuration.shortcut)}`
+    : "No shortcut · set in Settings";
+  label.classList.toggle("actionable", !configured);
+  label.title = configured ? "Global dictation shortcut" : "Click to set a global shortcut in Settings";
 }
+$("#shortcut-label")?.addEventListener("click", () => {
+  if (!configuration?.shortcut?.trim() && $("#settings").hidden) {
+    $("#settings-toggle").click();
+  }
+});
+field("advanced.spoken_submit_enabled")?.addEventListener("change", (event) => {
+  if (event.currentTarget.checked) {
+    const cues = field("advanced.cues_enabled");
+    if (cues && !cues.checked) {
+      cues.checked = true;
+      message("Enabled Spoken controls for spoken submit.");
+    }
+  }
+});
 function showSettings() {
   for (const entry of ALL_ROWS) {
     if (entry.type === "checkbox") field(entry.path).checked = get(configuration, entry.path);
@@ -875,11 +913,27 @@ document.addEventListener("keydown", (event) => {
 });
 transcript.addEventListener("input", () => { resizeTranscript(); controls(); scheduleDraft(); });
 window.addEventListener("resize", resizeTranscript);
-async function copyText(text) {
+const CHECK_ICON_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>';
+const TRASH_ICON_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-8 0 1 12a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1l1-12"/></svg>';
+
+function flashCopied(button) {
+  if (!button) return;
+  if (!button.dataset.origHtml) button.dataset.origHtml = button.innerHTML;
+  clearTimeout(Number(button.dataset.copyTimer || 0));
+  button.innerHTML = CHECK_ICON_SVG;
+  button.classList.add("copied");
+  button.dataset.copyTimer = String(setTimeout(() => {
+    if (button.dataset.origHtml) button.innerHTML = button.dataset.origHtml;
+    button.classList.remove("copied");
+  }, 1200));
+}
+
+async function copyText(text, button = null) {
   if (!text) return;
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
+      flashCopied(button);
       message("Copied.");
       return;
     }
@@ -894,7 +948,7 @@ async function copyText(text) {
   selection.remove();
   message(copied ? "Copied." : "Clipboard unavailable.", !copied);
 }
-$("#copy").addEventListener("click", () => action(() => copyText(transcript.value)));
+$("#copy").addEventListener("click", (event) => action(() => copyText(transcript.value, event.currentTarget)));
 async function saveText(value) {
   const text = value.trim();
   if (!text) return;
@@ -1087,7 +1141,7 @@ async function renderHistory(follow = false) {
     for (const [source, label, callback] of [
       ["resume", "Resume this transcription", () => startSession(true, entry)],
       ["save", "Save this transcription to file", () => saveText(entry.text)],
-      ["copy", "Copy this transcription", () => copyText(entry.text)],
+      ["copy", "Copy this transcription", (btn) => copyText(entry.text, btn)],
     ]) {
       const button = document.getElementById(source).cloneNode(true);
       button.removeAttribute("id");
@@ -1095,9 +1149,23 @@ async function renderHistory(follow = false) {
       button.title = label;
       button.setAttribute("aria-label", label);
       if (source === "resume") button.classList.add("history-resume");
-      button.addEventListener("click", () => action(callback));
+      button.addEventListener("click", (event) => action(() => callback(event.currentTarget)));
       actions.append(button);
     }
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-button history-delete";
+    del.title = "Delete this transcription";
+    del.setAttribute("aria-label", "Delete this transcription");
+    del.innerHTML = TRASH_ICON_SVG;
+    del.addEventListener("click", () => {
+      queueHistory(async () => {
+        await deleteHistoryEntry(entry.id);
+        expandedHistory.delete(entry.id);
+        await renderHistory();
+      });
+    });
+    actions.append(del);
     card.append(time, summary, actions, text);
     fragment.append(card);
   }
@@ -1168,6 +1236,7 @@ async function init() {
     await window.__TAURI__.event.listen("shortcut-capture-cancelled", () => shortcutRecorder.cancel());
     await window.__TAURI__.event.listen("shortcut-error", ({ payload }) => message(payload, true));
     await window.__TAURI__.event.listen("shortcut-status", ({ payload }) => message(payload));
+    await window.__TAURI__.event.listen("session-level", ({ payload }) => updateMicMeter(Number(payload) || 0));
     await window.__TAURI__.event.listen("model-download", ({ payload }) => {
       modelSetup.update(payload);
       if (payload.state === "complete" && configuration) action(refreshCatalogue);

@@ -116,6 +116,11 @@ export async function clearHistory() {
   return call("transcript_clear_history");
 }
 
+export async function deleteHistoryEntry(id) {
+  await ensureMigrated();
+  return call("transcript_delete_entry", { id });
+}
+
 export async function trimHistory(limit) {
   await ensureMigrated();
   return call("transcript_trim_history", { limit });

@@ -391,6 +391,72 @@ impl Destination {
         }
         Ok(())
     }
+
+    fn send_vk(&self, vk: VIRTUAL_KEY) -> Result<(), String> {
+        let inputs = [
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        ..Default::default()
+                    },
+                },
+            },
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        ..Default::default()
+                    },
+                },
+            },
+        ];
+        unsafe {
+            let sent = SendInput(&inputs, size_of::<INPUT>() as i32);
+            if sent != inputs.len() as u32 {
+                let _ = SendInput(&inputs[1..], size_of::<INPUT>() as i32);
+                return Err("Windows did not accept the key event.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn submit(&mut self) -> Result<(), String> {
+        if self.field.is_none() {
+            return Err("Terminal submission is disabled. Press Enter yourself.".into());
+        }
+        self.check_focus()?;
+        if modifiers_down() {
+            return Err("A keyboard modifier was pressed before submit.".into());
+        }
+        self.send_vk(VIRTUAL_KEY(0x0D))
+    }
+
+    pub fn backspace(&mut self, count: usize, cancel: &AtomicBool) -> Result<(), String> {
+        if count == 0 {
+            return Ok(());
+        }
+        for _ in 0..count {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Dictation cancelled.".into());
+            }
+            self.check_focus()?;
+            if modifiers_down() {
+                return Err("A keyboard modifier was pressed during delete.".into());
+            }
+            self.send_vk(VIRTUAL_KEY(0x08))?;
+        }
+        if let Some((field, expected)) = &mut self.field {
+            std::thread::sleep(Duration::from_millis(30));
+            if let Ok(Some(after)) = field.snapshot() {
+                *expected = after;
+            }
+        }
+        Ok(())
+    }
 }
 pub fn modifiers_down() -> bool {
     unsafe {
