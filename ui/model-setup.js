@@ -51,9 +51,12 @@ export class ModelSetup {
     this.label.textContent = text;
     this.label.title = text;
     if (this.footerStatus) {
-      this.footerStatus.hidden = !this.loadingOnly;
-      this.footerStatus.textContent = this.loadingOnly ? text : "";
-      this.footerStatus.title = this.loadingOnly ? text : "";
+      const showFooterDownload = this.requesting || this.downloading;
+      const showFooter = showFooterDownload || this.loadingOnly;
+      this.footerStatus.hidden = !showFooter;
+      this.footerStatus.classList.toggle("downloading", showFooterDownload);
+      this.footerStatus.textContent = showFooter ? text : "";
+      this.footerStatus.title = showFooter ? text : "";
     }
     this.cancelButton.hidden = !this.downloading;
     this.cancelButton.disabled = ["verifying", "cancelling"].includes(s.state);

@@ -594,10 +594,11 @@ function stampTranscript(date = new Date().toISOString()) {
   time.dateTime = now.toISOString();
 }
 
-function formatModelOption(model) {
-  if (model.installed || !model.size) return model.name;
-  const mb = Math.round(model.size / 1_000_000);
-  return `${model.name} (${mb} MB · download)`;
+function closeModelMenu() {
+  const menu = $("#model-menu");
+  const trigger = $("#loaded-model");
+  if (menu) menu.hidden = true;
+  if (trigger) trigger.setAttribute("aria-expanded", "false");
 }
 function findSelectedModel() {
   if (!modelCatalogue.length) return null;
@@ -608,25 +609,61 @@ function findSelectedModel() {
   const base = configured.split(/[\\/]/).pop();
   return modelCatalogue.find((model) => model.path.split(/[\\/]/).pop() === base) ?? null;
 }
-function syncModelDropdowns() {
-  const headerSelect = $("#loaded-model");
-  const selected = findSelectedModel();
-  if (headerSelect) {
-    headerSelect.replaceChildren();
-    if (!modelCatalogue.length) {
-      headerSelect.add(new Option(loadedModelName || "No model loaded", ""));
-    } else {
-      for (const model of modelCatalogue) {
-        headerSelect.add(new Option(formatModelOption(model), model.id));
+function selectModelById(modelId) {
+  closeModelMenu();
+  if (!invoke || !modelId || modelId === "__custom__") return;
+  const target = modelCatalogue.find((entry) => entry.id === modelId);
+  if (!target) return;
+  action(async () => {
+    try {
+      await flushSettings();
+      const updated = await invoke("select_model", { modelId });
+      configuration = updated;
+      const advancedPath = field("model_path");
+      if (advancedPath) advancedPath.value = configuration.model_path;
+      await refreshCatalogue();
+      await modelSetup.refresh();
+      if (target.installed) {
+        message(`Switching to ${target.name}…`);
+      } else {
+        message();
       }
-      if (!selected && configuration?.model_path) {
-        headerSelect.add(new Option(loadedModelName || "Custom model", "__custom__"));
-        headerSelect.value = "__custom__";
-      } else if (selected) {
-        headerSelect.value = selected.id;
-      }
+    } catch (error) {
+      syncModelDropdowns();
+      throw error;
     }
-    headerSelect.title = loadedModelName || selected?.name || "Switch speech model";
+  });
+}
+function syncModelDropdowns() {
+  const trigger = $("#loaded-model");
+  const menu = $("#model-menu");
+  const selected = findSelectedModel();
+  if (trigger) {
+    const label = selected?.name || loadedModelName || "No model loaded";
+    trigger.textContent = label;
+    trigger.title = label;
+  }
+  if (menu) {
+    menu.replaceChildren();
+    for (const model of modelCatalogue) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "model-option";
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(Boolean(selected && selected.id === model.id)));
+      const name = document.createElement("span");
+      name.className = "model-option-name";
+      name.textContent = model.name;
+      item.append(name);
+      if (!model.installed) {
+        const dl = document.createElement("span");
+        dl.className = "model-option-download";
+        dl.textContent = "Download Now ⤓";
+        item.append(dl);
+      }
+      item.addEventListener("click", () => selectModelById(model.id));
+      menu.append(item);
+    }
   }
 }
 function loadedModel(name) {
@@ -867,31 +904,20 @@ $("#settings-toggle").addEventListener("click", () => {
   resizeTranscript();
   action(flushSettings);
 });
-$("#loaded-model")?.addEventListener("change", (event) => {
-  const modelId = event.currentTarget.value;
-  if (!invoke || !modelId || modelId === "__custom__") return;
-  const target = modelCatalogue.find((entry) => entry.id === modelId);
-  if (!target) return;
-  action(async () => {
-    try {
-      await flushSettings();
-      const updated = await invoke("select_model", { modelId });
-      configuration = updated;
-      const advancedPath = field("model_path");
-      if (advancedPath) advancedPath.value = configuration.model_path;
-      await refreshCatalogue();
-      await modelSetup.refresh();
-      if (target.installed) {
-        message(`Switching to ${target.name}…`);
-      } else {
-        const mb = target.size ? ` (${Math.round(target.size / 1_000_000)} MB)` : "";
-        message(`Downloading ${target.name}${mb}…`);
-      }
-    } catch (error) {
-      syncModelDropdowns();
-      throw error;
-    }
-  });
+$("#loaded-model")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("#model-menu");
+  const trigger = $("#loaded-model");
+  if (!menu || !trigger || trigger.disabled) return;
+  const opening = menu.hidden;
+  menu.hidden = !opening;
+  trigger.setAttribute("aria-expanded", String(opening));
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest?.(".model-picker")) closeModelMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeModelMenu();
 });
 $("#settings-form").addEventListener("change", (event) => {
   if (!event.target.closest?.("#settings-groups")) return;
