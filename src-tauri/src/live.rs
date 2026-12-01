@@ -524,12 +524,7 @@ fn run_inner(
     // Both focus discovery and capture start before waiting on a preempted API
     // inference. Audio queues remain bounded; focus discovery never gates mic IO.
     let mut desktop = if settings.advanced.desktop_enabled {
-        match DesktopStream::start(
-            app.clone(),
-            cancel.clone(),
-            options.wait_for_focus,
-            true,
-        ) {
+        match DesktopStream::start(app.clone(), cancel.clone(), options.wait_for_focus, true) {
             Ok(stream) => Some(stream),
             Err(detail) => {
                 emit(
