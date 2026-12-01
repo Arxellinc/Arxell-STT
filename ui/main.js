@@ -35,6 +35,7 @@ let desktopAvailable = false;
 let appBuild = "";
 let modelState = "missing";
 let modelCatalogue = [];
+let loadedModelName = "";
 let resumePrefix = "";
 let resumeOriginal = "";
 let saveTimer = 0;
@@ -545,6 +546,8 @@ function controls() {
   });
   transcript.readOnly = active;
   $("#settings-fields").disabled = active || initializing || !configuration || Boolean(permissionSetup?.busy);
+  const headerModel = $("#loaded-model");
+  if (headerModel) headerModel.disabled = active || pending || initializing || downloading || !invoke || !modelCatalogue.length || Boolean(permissionSetup?.busy);
   $("#download").disabled = downloading;
   $("#cancel-download").hidden = !downloading;
   field("advanced.desktop_enabled").disabled = !desktopAvailable;
@@ -565,10 +568,55 @@ function stampTranscript(date = new Date().toISOString()) {
   time.dateTime = now.toISOString();
 }
 
+function formatModelOption(model) {
+  if (model.installed || !model.size) return model.name;
+  const mb = Math.round(model.size / 1_000_000);
+  return `${model.name} (${mb} MB · download)`;
+}
+function findSelectedModel() {
+  if (!modelCatalogue.length) return null;
+  const configured = (configuration?.model_path || "").trim();
+  if (!configured) return modelCatalogue[0];
+  const exact = modelCatalogue.find((model) => model.path === configured);
+  if (exact) return exact;
+  const base = configured.split(/[\\/]/).pop();
+  return modelCatalogue.find((model) => model.path.split(/[\\/]/).pop() === base) ?? null;
+}
+function syncModelDropdowns() {
+  const headerSelect = $("#loaded-model");
+  const settingsSelect = $("#model-choice");
+  const selected = findSelectedModel();
+  if (headerSelect) {
+    headerSelect.replaceChildren();
+    if (!modelCatalogue.length) {
+      headerSelect.add(new Option(loadedModelName || "No model loaded", ""));
+    } else {
+      for (const model of modelCatalogue) {
+        headerSelect.add(new Option(formatModelOption(model), model.id));
+      }
+      if (!selected && configuration?.model_path) {
+        headerSelect.add(new Option(loadedModelName || "Custom model", "__custom__"));
+        headerSelect.value = "__custom__";
+      } else if (selected) {
+        headerSelect.value = selected.id;
+      }
+    }
+    headerSelect.title = loadedModelName || selected?.name || "Switch speech model";
+  }
+  if (settingsSelect && modelCatalogue.length) {
+    settingsSelect.replaceChildren();
+    for (const model of modelCatalogue) {
+      settingsSelect.add(new Option(formatModelOption(model), model.id));
+    }
+    if (selected) {
+      settingsSelect.value = selected.id;
+      updateInstall(selected.installed);
+    }
+  }
+}
 function loadedModel(name) {
-  const label = name || "No model loaded";
-  $("#loaded-model").textContent = label;
-  $("#loaded-model").title = label;
+  loadedModelName = name || "";
+  syncModelDropdowns();
   if (!name) $("#backend").textContent = "";
 }
 function formatShortcut(value) {
@@ -711,12 +759,8 @@ function updateInstall(installed) {
 async function refreshCatalogue() {
   if (!invoke || !configuration) return;
   modelCatalogue = await invoke("model_catalogue").catch(() => modelCatalogue);
-  const select = $("#model-choice");
-  const choice = modelCatalogue.find((model) => model.path === configuration.model_path) ?? modelCatalogue[0];
-  if (choice && select) {
-    select.value = choice.id;
-    updateInstall(choice.installed);
-  }
+  syncModelDropdowns();
+  controls();
 }
 async function action(fn) {
   try { await fn(); } catch (error) { message(String(error), true); }
@@ -844,6 +888,32 @@ $("#settings-toggle").addEventListener("click", () => {
   if (!historyVisible && !compactMode) syncHistoryWindowHeight(false);
   resizeTranscript();
   action(flushSettings);
+});
+$("#loaded-model")?.addEventListener("change", (event) => {
+  const modelId = event.currentTarget.value;
+  if (!invoke || !modelId || modelId === "__custom__") return;
+  const target = modelCatalogue.find((entry) => entry.id === modelId);
+  if (!target) return;
+  action(async () => {
+    try {
+      await flushSettings();
+      const updated = await invoke("select_model", { modelId });
+      configuration = updated;
+      const advancedPath = field("model_path");
+      if (advancedPath) advancedPath.value = configuration.model_path;
+      await refreshCatalogue();
+      await modelSetup.refresh();
+      if (target.installed) {
+        message(`Switching to ${target.name}…`);
+      } else {
+        const mb = target.size ? ` (${Math.round(target.size / 1_000_000)} MB)` : "";
+        message(`Downloading ${target.name}${mb}…`);
+      }
+    } catch (error) {
+      syncModelDropdowns();
+      throw error;
+    }
+  });
 });
 $("#model-choice").addEventListener("change", () => {
   const model = modelCatalogue.find((entry) => entry.id === $("#model-choice").value);
@@ -1239,7 +1309,12 @@ async function init() {
     await window.__TAURI__.event.listen("session-level", ({ payload }) => updateMicMeter(Number(payload) || 0));
     await window.__TAURI__.event.listen("model-download", ({ payload }) => {
       modelSetup.update(payload);
-      if (payload.state === "complete" && configuration) action(refreshCatalogue);
+      if (payload.state === "complete" && configuration) {
+        action(async () => {
+          configuration = await invoke("get_settings").catch(() => configuration);
+          await refreshCatalogue();
+        });
+      }
     });
     await invoke("end_shortcut_capture"); // Recover cleanly from a WebView reload.
     const info = await invoke("app_info");
@@ -1266,13 +1341,7 @@ async function init() {
       await renderHistory();
     });
     modelCatalogue = await invoke("model_catalogue").catch(() => []);
-    const modelSelect = $("#model-choice");
-    for (const model of modelCatalogue) modelSelect.add(new Option(model.name, model.id));
-    const selectedModel = modelCatalogue.find((model) => model.path === configuration.model_path) ?? modelCatalogue[0];
-    if (selectedModel) {
-      modelSelect.value = selectedModel.id;
-      updateInstall(selectedModel.installed);
-    }
+    syncModelDropdowns();
     const runtime = await invoke("model_status");
     if (runtime.snapshot && runtime.snapshot.revision >= revision) {
       const snapshot = runtime.snapshot;

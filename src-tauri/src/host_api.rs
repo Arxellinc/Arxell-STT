@@ -246,11 +246,9 @@ fn serve(
             crate::app::set_model_status(&app, crate::app::ModelStatus::Loading, None);
         }
         crate::live::load_cached(&mut lease, &settings)?;
-        crate::app::set_model_status(
-            &app,
-            crate::app::ModelStatus::Ready,
-            Some(crate::model_store::MODEL_NAME),
-        );
+        let label =
+            crate::model_store::display_name_for_path(std::path::Path::new(&settings.model_path));
+        crate::app::set_model_status(&app, crate::app::ModelStatus::Ready, Some(&label));
         let engine = lease.engine.as_mut().ok_or("model not loaded")?;
         send(
             &mut socket,

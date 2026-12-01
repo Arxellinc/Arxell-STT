@@ -381,15 +381,20 @@ impl Engine {
         preset: StreamPreset,
         cancel: &CancelToken,
     ) -> Result<StreamOutcome, String> {
-        let options = StreamOptions {
-            commit_policy: CommitPolicy::Auto,
-            family: Some(StreamExtension::ParakeetBuffered(
+        let family = if self.model.arch().to_ascii_lowercase().contains("parakeet") {
+            Some(StreamExtension::ParakeetBuffered(
                 ParakeetBufferedStreamOptions {
                     left_ms: Some(5_600),
                     chunk_ms: Some(preset.chunk_ms() as i32),
                     right_ms: Some(preset.right_ms() as i32),
                 },
-            )),
+            ))
+        } else {
+            None
+        };
+        let options = StreamOptions {
+            commit_policy: CommitPolicy::Auto,
+            family,
             ..Default::default()
         };
 

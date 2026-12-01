@@ -501,10 +501,34 @@ pub struct ModelChoice {
     pub id: String,
     pub name: String,
     pub path: String,
+    pub size: u64,
     pub installed: bool,
 }
 
-/// Models offered in Settings. Only the pinned Parakeet model is supported.
+fn resolved_model_path(
+    app: &AppHandle,
+    spec: &crate::model_store::ModelSpec,
+    configured_path: &str,
+) -> Result<std::path::PathBuf, String> {
+    let configured = std::path::Path::new(configured_path.trim());
+    if !configured_path.trim().is_empty()
+        && configured.file_name().and_then(|n| n.to_str()) == Some(spec.file_name)
+        && std::fs::metadata(configured).is_ok_and(|m| m.len() == spec.size)
+    {
+        return Ok(configured.to_path_buf());
+    }
+    if let Some(env_path) = std::env::var_os("ARXELL_MODEL") {
+        let env_path = std::path::PathBuf::from(env_path);
+        if env_path.file_name().and_then(|n| n.to_str()) == Some(spec.file_name)
+            && std::fs::metadata(&env_path).is_ok_and(|m| m.len() == spec.size)
+        {
+            return Ok(env_path);
+        }
+    }
+    crate::model_store::path_for(app, spec)
+}
+
+/// Curated models offered in the header dropdown and Settings.
 #[tauri::command]
 pub fn model_catalogue(
     app: AppHandle,
@@ -515,18 +539,76 @@ pub fn model_catalogue(
         .lock()
         .map_err(|_| "settings lock poisoned")?
         .clone();
-    let path = match settings.model_path.trim() {
-        "" => crate::model_store::default_path(&app)?,
-        selected => std::path::PathBuf::from(selected),
-    };
-    let installed = std::fs::metadata(&path)
-        .is_ok_and(|metadata| metadata.len() == crate::engine::DEFAULT_MODEL_SIZE);
-    Ok(vec![ModelChoice {
-        id: "parakeet-unified-en-0.6b".into(),
-        name: crate::model_store::MODEL_NAME.into(),
-        path: path.display().to_string(),
-        installed,
-    }])
+    let mut choices = Vec::with_capacity(crate::model_store::MODELS.len());
+    for spec in crate::model_store::MODELS {
+        let path = resolved_model_path(&app, spec, &settings.model_path)?;
+        let installed = std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() == spec.size);
+        choices.push(ModelChoice {
+            id: spec.id.into(),
+            name: spec.name.into(),
+            path: path.display().to_string(),
+            size: spec.size,
+            installed,
+        });
+    }
+    Ok(choices)
+}
+
+#[tauri::command]
+pub fn select_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<crate::settings::Settings, String> {
+    let session = state.session.lock().map_err(|_| "session lock poisoned")?;
+    if state.setup_busy.load(Ordering::Acquire) {
+        return Err("Finish the permission check before switching models.".into());
+    }
+    if session
+        .as_ref()
+        .is_some_and(|s| s.running.load(Ordering::Acquire))
+    {
+        return Err("Stop dictation before switching models.".into());
+    }
+    drop(session);
+    if state
+        .download
+        .lock()
+        .map_err(|_| "download lock poisoned")?
+        .as_ref()
+        .is_some_and(|d| !d.thread.is_finished())
+    {
+        return Err("Wait for or cancel the current model download before switching.".into());
+    }
+    let spec = crate::model_store::find_by_id(&model_id)
+        .ok_or_else(|| format!("Unknown speech model: {model_id}"))?;
+    let mut current = state
+        .settings
+        .lock()
+        .map_err(|_| "settings lock poisoned")?;
+    let target_path = resolved_model_path(&app, spec, &current.model_path)?;
+    let target_str = target_path.to_string_lossy().into_owned();
+    let installed =
+        std::fs::metadata(&target_path).is_ok_and(|metadata| metadata.len() == spec.size);
+    let mut next = current.clone();
+    next.model_path = target_str;
+    next.validate()?;
+    let path = settings_path(&app)?;
+    next.save(&path)?;
+    let api_restart = current.model_path != next.model_path && next.advanced.api_enabled;
+    *current = next.clone();
+    drop(current);
+    if api_restart {
+        let mut api = state.api.lock().map_err(|_| "API lock poisoned")?;
+        let _ = configure_api(&app, &mut api, &next);
+    }
+    if installed {
+        crate::live::preload(&app);
+    } else {
+        crate::app::set_model_status(&app, crate::app::ModelStatus::Missing, None);
+        crate::model_store::start_for(&app, Some(spec.id))?;
+    }
+    Ok(next)
 }
 
 #[tauri::command]
@@ -559,8 +641,8 @@ pub fn new_api_token() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn download_model(app: AppHandle) -> Result<(), String> {
-    crate::model_store::start(&app)
+pub fn download_model(app: AppHandle, model_id: Option<String>) -> Result<(), String> {
+    crate::model_store::start_for(&app, model_id.as_deref())
 }
 
 #[tauri::command]

@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::capture::AudioFrame;
 use crate::cue::CueAction;
 use crate::desktop::DesktopStream;
-use crate::engine::{DEFAULT_MODEL_SHA256, DEFAULT_MODEL_SIZE, Engine, StreamHooks, StreamPreset};
+use crate::engine::{Engine, StreamHooks, StreamPreset};
 use crate::gate::CueGate;
 use crate::mic::Microphone;
 #[cfg(test)]
@@ -400,7 +400,17 @@ pub fn run(
 pub fn preload(app: &AppHandle) {
     use crate::app::{AppState, ModelStatus};
     let state = app.state::<AppState>();
-    if *state.model_status.lock().unwrap_or_else(|p| p.into_inner()) == ModelStatus::Ready {
+    let already_loaded = *state.model_status.lock().unwrap_or_else(|p| p.into_inner())
+        == ModelStatus::Ready
+        && state
+            .settings
+            .lock()
+            .ok()
+            .zip(state.engine.try_lock().ok())
+            .is_some_and(|(s, c)| {
+                c.engine.is_some() && c.path == s.model_path && c.backend == s.advanced.backend
+            });
+    if already_loaded {
         return;
     }
     if state
@@ -423,7 +433,8 @@ pub fn preload(app: &AppHandle) {
                 .map(|s| s.clone());
             let result = (|| -> Result<(), String> {
                 let settings = settings?;
-                if !Path::new(&settings.model_path).exists() {
+                let model_path = Path::new(&settings.model_path);
+                if !model_path.exists() {
                     crate::app::set_model_status(&app, ModelStatus::Missing, None);
                     return Ok(());
                 }
@@ -433,11 +444,8 @@ pub fn preload(app: &AppHandle) {
                     .lock()
                     .map_err(|_| "model lock poisoned; restart the app".to_string())?;
                 load_cached(&mut cache, &settings)?;
-                crate::app::set_model_status(
-                    &app,
-                    ModelStatus::Ready,
-                    Some(crate::model_store::MODEL_NAME),
-                );
+                let label = crate::model_store::display_name_for_path(model_path);
+                crate::app::set_model_status(&app, ModelStatus::Ready, Some(&label));
                 Ok(())
             })();
             if let Err(message) = result {
@@ -448,17 +456,21 @@ pub fn preload(app: &AppHandle) {
                 .model_loading
                 .store(false, std::sync::atomic::Ordering::Release);
             // A first-run transfer can finish while the initial preload is
-            // still observing a missing file. Retry only that race, not load
-            // failures; completion must not depend on a WebView listener.
-            let appeared = state
-                .model_status
-                .lock()
-                .is_ok_and(|s| *s == ModelStatus::Missing)
-                && state
-                    .settings
+            // still observing a missing file, or the user may have switched
+            // models while an earlier load was in flight.
+            let needs_reload = state.settings.lock().ok().is_some_and(|s| {
+                let exists = Path::new(&s.model_path).is_file();
+                let missing_now = state
+                    .model_status
                     .lock()
-                    .is_ok_and(|s| Path::new(&s.model_path).is_file());
-            if appeared {
+                    .is_ok_and(|st| *st == ModelStatus::Missing);
+                let mismatched = state.engine.try_lock().is_ok_and(|c| {
+                    c.engine.is_some()
+                        && (c.path != s.model_path || c.backend != s.advanced.backend)
+                });
+                exists && (missing_now || mismatched)
+            });
+            if needs_reload {
                 preload(&app);
             }
         });
@@ -474,10 +486,13 @@ pub fn load_cached(cache: &mut crate::app::ModelCache, settings: &Settings) -> R
         cache.engine = None;
     }
     if cache.engine.is_none() {
+        let model_path = Path::new(&settings.model_path);
+        let spec = crate::model_store::find_by_path(model_path)
+            .unwrap_or_else(crate::model_store::default_model);
         cache.engine = Some(Engine::load_verified(
-            Path::new(&settings.model_path),
-            DEFAULT_MODEL_SHA256,
-            Some(DEFAULT_MODEL_SIZE),
+            model_path,
+            spec.sha256,
+            Some(spec.size),
             settings.advanced.backend,
         )?);
         cache.path = settings.model_path.clone();
@@ -556,11 +571,8 @@ fn run_inner(
         return Err("The selected model changed or was unloaded. Wait for Ready, then start a new dictation.".into());
     }
     load_cached(&mut cache, settings)?;
-    crate::app::set_model_status(
-        app,
-        crate::app::ModelStatus::Ready,
-        Some(crate::model_store::MODEL_NAME),
-    );
+    let model_label = crate::model_store::display_name_for_path(Path::new(&settings.model_path));
+    crate::app::set_model_status(app, crate::app::ModelStatus::Ready, Some(&model_label));
     let engine = cache.engine.as_mut().ok_or("model not loaded")?;
     let info = engine.info();
     emit(

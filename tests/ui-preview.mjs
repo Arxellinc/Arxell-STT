@@ -104,7 +104,20 @@ window.__TAURI__ = {
     }
     if (name === "end_shortcut_capture") { shortcutCapture = false; return; }
     if (name === "input_devices") return [{name:"Test microphone"}];
-    if (name === "model_catalogue") return [{id:"parakeet-unified-en-0.6b", name:"Parakeet Unified · English · Q4_K_M", path:"/models/parakeet.gguf", installed: Boolean(window.__modelInstalled)}];
+    if (name === "model_catalogue") return [
+      {id:"parakeet-unified-en-0.6b", name:"Parakeet Unified · English · Q4_K_M", path:"/models/parakeet.gguf", size:477274496, installed: Boolean(window.__modelInstalled)},
+      {id:"moonshine-streaming-small", name:"Moonshine Small · English · Q8_0", path:"/models/moonshine-streaming-small-Q8_0.gguf", size:198506848, installed: false},
+      {id:"moonshine-streaming-tiny", name:"Moonshine Tiny · English · Q8_0", path:"/models/moonshine-streaming-tiny-Q8_0.gguf", size:50462816, installed: false},
+    ];
+    if (name === "select_model") {
+      const catalogue = await window.__TAURI__.core.invoke("model_catalogue");
+      const target = catalogue.find(m => m.id === args.modelId);
+      if (!target) throw new Error("Unknown speech model: " + args.modelId);
+      config.model_path = target.path;
+      sessionStorage.setItem('fixture-settings', JSON.stringify(config));
+      if (!target.installed) testSetDownload('starting');
+      return structuredClone(config);
+    }
     if (name === "model_status") return {loaded_model:'Parakeet Unified · English · Q4_K_M', model_state:window.testModelState, snapshot:JSON.parse(sessionStorage.getItem('fixture-snapshot') || 'null')};
     if (name === "preload_model" || name === "reauthorize_shortcut") return;
     if (name === "start_dictation") {

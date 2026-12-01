@@ -33,18 +33,20 @@ export class ModelSetup {
   render() {
     const s = this.status;
     const percent = s.total ? Math.min(100, Math.floor(s.received / s.total * 100)) : 0;
+    const totalMb = s.total > 100000 ? Math.round(s.total / 1000000) : (s.total || 477);
+    const modelLabel = s.model_name ? `${s.model_name}` : "speech model";
     let text;
     if (this.requestError) text = this.requestError;
-    else if (s.state === "starting" || this.requesting) text = "Starting speech model download…";
-    else if (s.state === "downloading") text = `Downloading speech model · ${percent}% (477 MB total)`;
-    else if (s.state === "verifying") text = "Verifying speech model integrity…";
+    else if (s.state === "starting" || this.requesting) text = `Starting ${modelLabel} download…`;
+    else if (s.state === "downloading") text = `Downloading ${modelLabel} · ${percent}% (${totalMb} MB total)`;
+    else if (s.state === "verifying") text = `Verifying ${modelLabel} integrity…`;
     else if (s.state === "cancelling") text = "Cancelling download…";
     else if (s.state === "cancelled") text = "Download cancelled. Partial data kept; retry to resume.";
     else if (s.state === "error") text = `Model setup failed: ${s.message}`;
     else if (this.modelState === "loading") text = "Loading speech model…";
     else if (this.modelState === "error") text = "Model failed to load. Check Processing and Model settings.";
     else if (s.state === "complete" && s.selected) text = "Model verified. Waiting for it to load…";
-    else text = s.uses_default ? "Speech model required · download size 477 MB." : "Selected model is not ready. Check Model settings.";
+    else text = s.uses_default ? `Speech model required · download size ${totalMb} MB.` : "Selected model is not ready. Check Model settings.";
     this.label.hidden = !this.visible;
     this.label.textContent = text;
     this.label.title = text;

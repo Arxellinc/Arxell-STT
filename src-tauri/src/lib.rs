@@ -180,6 +180,7 @@ pub fn run() {
             ui::transcript_delete_entry,
             ui::transcript_import,
             ui::model_catalogue,
+            ui::select_model,
             ui::model_status,
             ui::model_download_status,
             ui::preload_model,

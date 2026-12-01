@@ -1,4 +1,4 @@
-//! One pinned model; partial downloads never replace a verified installation.
+//! Curated speech models; partial downloads never replace a verified installation.
 
 use crate::engine::{DEFAULT_MODEL_SHA256, DEFAULT_MODEL_SIZE, verify_model};
 use serde::Serialize;
@@ -15,9 +15,69 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub file_name: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+}
+
 pub const MODEL_NAME: &str = "Parakeet Unified · English · Q4_K_M";
 pub const FILE_NAME: &str = "parakeet-unified-en-0.6b-Q4_K_M.gguf";
-const URL: &str = "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/843b1b175ace04f5a89d379c79e2518c0d065b25/parakeet-unified-en-0.6b-Q4_K_M.gguf";
+
+pub const MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: "parakeet-unified-en-0.6b",
+        name: MODEL_NAME,
+        file_name: FILE_NAME,
+        url: "https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/843b1b175ace04f5a89d379c79e2518c0d065b25/parakeet-unified-en-0.6b-Q4_K_M.gguf",
+        sha256: DEFAULT_MODEL_SHA256,
+        size: DEFAULT_MODEL_SIZE,
+    },
+    ModelSpec {
+        id: "moonshine-streaming-small",
+        name: "Moonshine Small · English · Q8_0",
+        file_name: "moonshine-streaming-small-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/moonshine-streaming-small-gguf/resolve/e53f28b0cb90308390c852068b950a1aadd238b0/moonshine-streaming-small-Q8_0.gguf",
+        sha256: "d03670f69629b649085d0f44a63d97668b4119117cc9611a4e4ad94341713dfc",
+        size: 198_506_848,
+    },
+    ModelSpec {
+        id: "moonshine-streaming-tiny",
+        name: "Moonshine Tiny · English · Q8_0",
+        file_name: "moonshine-streaming-tiny-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/moonshine-streaming-tiny-gguf/resolve/4125c28c22a76494162094ab3566387cd92fb2f5/moonshine-streaming-tiny-Q8_0.gguf",
+        sha256: "930e4622ad3a24158b91406c30c977fa6a26b34cb32d6ac3e57cfb23383a869e",
+        size: 50_462_816,
+    },
+];
+
+pub fn default_model() -> &'static ModelSpec {
+    &MODELS[0]
+}
+
+pub fn find_by_id(id: &str) -> Option<&'static ModelSpec> {
+    MODELS.iter().find(|spec| spec.id == id)
+}
+
+pub fn find_by_path(path: &Path) -> Option<&'static ModelSpec> {
+    let file_name = path.file_name()?.to_str()?;
+    MODELS.iter().find(|spec| spec.file_name == file_name)
+}
+
+pub fn display_name_for_path(path: &Path) -> String {
+    if let Some(spec) = find_by_path(path) {
+        return spec.name.to_string();
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(MODEL_NAME)
+        .to_string()
+}
 
 pub struct Download {
     pub cancel: Arc<AtomicBool>,
@@ -27,6 +87,8 @@ pub struct Download {
 #[derive(Clone, Serialize)]
 pub struct DownloadEvent {
     pub revision: u64,
+    pub model_id: String,
+    pub model_name: String,
     pub received: u64,
     pub total: u64,
     pub state: String,
@@ -37,10 +99,13 @@ pub struct DownloadEvent {
 
 impl Default for DownloadEvent {
     fn default() -> Self {
+        let model = default_model();
         Self {
             revision: 0,
+            model_id: model.id.into(),
+            model_name: model.name.into(),
             received: 0,
-            total: DEFAULT_MODEL_SIZE,
+            total: model.size,
             state: "idle".into(),
             message: String::new(),
             selected: false,
@@ -49,20 +114,41 @@ impl Default for DownloadEvent {
     }
 }
 
+fn is_curated_target(app: &AppHandle, configured: &str) -> bool {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let path = Path::new(trimmed);
+    MODELS
+        .iter()
+        .any(|spec| path_for(app, spec).is_ok_and(|p| p == path))
+}
+
 // Store before emitting. A WebView can subscribe and then fetch this snapshot
 // without depending on having seen startup's first (or final) download event.
-fn publish(app: &AppHandle, received: u64, phase: &str, message: String, selected: bool) {
+fn publish(
+    app: &AppHandle,
+    spec: &'static ModelSpec,
+    received: u64,
+    phase: &str,
+    message: String,
+    selected: bool,
+) {
     let state = app.state::<crate::app::AppState>();
     let uses_default = state
         .settings
         .lock()
         .ok()
-        .is_some_and(|s| default_path(app).is_ok_and(|p| should_auto_fetch(&s.model_path, &p)));
+        .is_some_and(|s| is_curated_target(app, &s.model_path));
     let mut status = state
         .download_status
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     status.uses_default = uses_default;
+    status.model_id = spec.id.into();
+    status.model_name = spec.name.into();
+    status.total = spec.size;
     status.revision += 1;
     status.received = received;
     status.state = phase.into();
@@ -79,7 +165,14 @@ pub fn status(app: &AppHandle) -> Result<DownloadEvent, String> {
         .map_err(|_| "Download status lock failed")?
         .clone();
     let settings = state.settings.lock().map_err(|_| "Settings lock failed")?;
-    snapshot.uses_default = should_auto_fetch(&settings.model_path, &default_path(app)?);
+    snapshot.uses_default = is_curated_target(app, &settings.model_path);
+    if snapshot.state == "idle" {
+        let active_spec =
+            find_by_path(Path::new(&settings.model_path)).unwrap_or_else(default_model);
+        snapshot.model_id = active_spec.id.into();
+        snapshot.model_name = active_spec.name.into();
+        snapshot.total = active_spec.size;
+    }
     Ok(snapshot)
 }
 
@@ -106,37 +199,46 @@ fn select_download_settings(
     Ok(true)
 }
 
-pub fn default_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn path_for(app: &AppHandle, spec: &ModelSpec) -> Result<PathBuf, String> {
     Ok(app
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("models")
-        .join(FILE_NAME))
+        .join(spec.file_name))
+}
+
+pub fn default_path(app: &AppHandle) -> Result<PathBuf, String> {
+    path_for(app, default_model())
+}
+
+pub fn verified_for(path: &Path, spec: &ModelSpec) -> Result<(), String> {
+    verify_model(path, spec.sha256, Some(spec.size))
 }
 
 pub fn verified(path: &Path) -> Result<(), String> {
-    verify_model(path, DEFAULT_MODEL_SHA256, Some(DEFAULT_MODEL_SIZE))
+    let spec = find_by_path(path).unwrap_or_else(default_model);
+    verified_for(path, spec)
 }
 
-pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
+pub fn download(app: AppHandle, spec: &'static ModelSpec, cancel: Arc<AtomicBool>) {
     let progress = |received, phase: &str, message: String| {
-        publish(&app, received, phase, message, false);
+        publish(&app, spec, received, phase, message, false);
     };
     let transfer = async {
-        let destination = default_path(&app)?;
-        if verified(&destination).is_ok() {
+        let destination = path_for(&app, spec)?;
+        if verified_for(&destination, spec).is_ok() {
             return Ok(destination);
         }
         std::fs::create_dir_all(destination.parent().ok_or("model directory missing")?)
             .map_err(|e| e.to_string())?;
         let partial = destination.with_extension("gguf.part");
         let mut offset = std::fs::metadata(&partial).map_or(0, |m| m.len());
-        if offset > DEFAULT_MODEL_SIZE {
+        if offset > spec.size {
             File::create(&partial).map_err(|e| e.to_string())?;
             offset = 0;
         }
-        if offset < DEFAULT_MODEL_SIZE {
+        if offset < spec.size {
             // Immediate feedback for UI (and webview reloads): the first chunk
             // event otherwise arrives up to 250 ms later.
             progress(offset, "downloading", String::new());
@@ -147,7 +249,7 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
                 .timeout(Duration::from_secs(1800))
                 .build()
                 .map_err(|e| e.to_string())?;
-            let mut request = client.get(URL);
+            let mut request = client.get(spec.url);
             if offset > 0 {
                 request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
             }
@@ -185,7 +287,7 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
                     break;
                 };
                 offset += bytes.len() as u64;
-                if offset > DEFAULT_MODEL_SIZE {
+                if offset > spec.size {
                     return Err("Model download exceeded its expected size.".into());
                 }
                 file.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -200,7 +302,7 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
             return Err("Download cancelled.".into());
         }
         progress(offset, "verifying", String::new());
-        if let Err(error) = verified(&partial) {
+        if let Err(error) = verified_for(&partial, spec) {
             // An invalid complete partial cannot be resumed meaningfully.
             std::fs::rename(&partial, partial.with_extension("invalid"))
                 .map_err(|e| e.to_string())?;
@@ -225,7 +327,8 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
                 // absent/reloading frontend's download-complete listener.
                 publish(
                     &app,
-                    DEFAULT_MODEL_SIZE,
+                    spec,
+                    spec.size,
                     "complete",
                     path.to_string_lossy().into_owned(),
                     selected,
@@ -235,7 +338,7 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
                 }
             }
             Err(error) => progress(
-                DEFAULT_MODEL_SIZE,
+                spec.size,
                 "error",
                 format!(
                     "Model verified, but settings could not be saved: {error}. Retry to finish setup."
@@ -254,11 +357,26 @@ pub fn download(app: AppHandle, cancel: Arc<AtomicBool>) {
     }
 }
 
-/// Start the curated-model download exactly once, whether the trigger was
-/// the first-run auto-fetch or the Settings button. Reuses the shared
-/// per-process guard so two triggers cannot spawn two writers.
+/// Start a curated-model download exactly once, whether triggered by first-run
+/// auto-fetch, the Settings button, or selecting a model from the header dropdown.
 pub fn start(app: &AppHandle) -> Result<(), String> {
+    start_for(app, None)
+}
+
+pub fn start_for(app: &AppHandle, model_id: Option<&str>) -> Result<(), String> {
     let state = app.state::<crate::app::AppState>();
+    let spec = match model_id {
+        Some(id) => find_by_id(id).ok_or_else(|| format!("Unknown speech model: {id}"))?,
+        None => {
+            let configured = state
+                .settings
+                .lock()
+                .map_err(|_| "settings lock poisoned")?
+                .model_path
+                .clone();
+            find_by_path(Path::new(&configured)).unwrap_or_else(default_model)
+        }
+    };
     let mut slot = state
         .download
         .lock()
@@ -266,15 +384,15 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     if slot.as_ref().is_some_and(|d| !d.thread.is_finished()) {
         return Err("model download already running".into());
     }
-    publish(app, 0, "starting", String::new(), false);
+    publish(app, spec, 0, "starting", String::new(), false);
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
     let handle = app.clone();
     let thread = std::thread::Builder::new()
         .name("model-download".into())
-        .spawn(move || download(handle, worker_cancel))
+        .spawn(move || download(handle, spec, worker_cancel))
         .map_err(|e| {
-            publish(app, 0, "error", e.to_string(), false);
+            publish(app, spec, 0, "error", e.to_string(), false);
             e.to_string()
         })?;
     *slot = Some(Download { cancel, thread });
@@ -436,5 +554,28 @@ mod tests {
             "/app-data/models/some-other-model.gguf",
             default
         ));
+    }
+
+    #[test]
+    fn catalog_resolves_curated_models_by_id_and_filename() {
+        assert_eq!(super::MODELS.len(), 3);
+        let small = super::find_by_id("moonshine-streaming-small").unwrap();
+        assert_eq!(small.file_name, "moonshine-streaming-small-Q8_0.gguf");
+        assert_eq!(
+            super::find_by_path(Path::new("/tmp/moonshine-streaming-small-Q8_0.gguf")),
+            Some(small)
+        );
+        let tiny = super::find_by_id("moonshine-streaming-tiny").unwrap();
+        assert_eq!(tiny.file_name, "moonshine-streaming-tiny-Q8_0.gguf");
+        assert_eq!(
+            super::display_name_for_path(Path::new(
+                "/opt/models/moonshine-streaming-tiny-Q8_0.gguf"
+            )),
+            tiny.name
+        );
+        assert_eq!(
+            super::display_name_for_path(Path::new("/opt/models/custom-asr.gguf")),
+            "custom-asr"
+        );
     }
 }
