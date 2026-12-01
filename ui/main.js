@@ -67,7 +67,7 @@ const SECTIONS = [
     rows: [
       { path: "microphone", label: "Microphone", options: [["", "System default"]] },
       { path: "advanced.backend", label: "Processing", options: [["Auto", "Auto · GPU preferred"], ["CpuOnly", "CPU only"], ["GpuOnly", "GPU only"]] },
-      { path: "advanced.stream_preset", label: "Streaming preset", options: [["efficient", "Efficient · 1.2 s lookahead"], ["responsive", "Responsive · 0.72 s lookahead"], ["accurate", "Accurate · 2.1 s lookahead"]] },
+      { path: "advanced.stream_preset", label: "Streaming preset", options: [["efficient", "Efficient · 1.6 s lookahead"], ["responsive", "Responsive · 0.72 s lookahead"], ["accurate", "Accurate · 2.1 s lookahead"]] },
       { path: "advanced.vad_gating", label: "VAD gating (decode speech only)", type: "checkbox" },
       { path: "advanced.cues_enabled", label: "Spoken controls", type: "checkbox" },
     ],

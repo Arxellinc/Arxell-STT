@@ -111,6 +111,14 @@ fn format_committed(text: &str, smart: bool) -> String {
     }
 }
 
+fn format_finalized(text: &str, smart: bool) -> String {
+    if smart {
+        voice_core::format::finalize_punctuation(&voice_core::format::format_text(text))
+    } else {
+        text.to_owned()
+    }
+}
+
 fn format_stream_safe(text: &str, smart: bool) -> String {
     if smart {
         voice_core::format::format_text(voice_core::format::streaming_safe_prefix(text))
@@ -544,7 +552,9 @@ fn run_inner(
     } else {
         desktop.as_ref()
     };
-    let result = if settings.advanced.vad_gating {
+    let result = if options.hold_to_speak {
+        run_hold_batch(app, engine, microphone, &effective, abort, stop, cancel)
+    } else if settings.advanced.vad_gating {
         run_gated(
             app, engine, microphone, &effective, preset, abort, stop, cancel, updates,
         )
@@ -629,6 +639,57 @@ fn run_inner(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
+fn run_hold_batch(
+    app: &AppHandle,
+    engine: &mut Engine,
+    mut microphone: Microphone,
+    settings: &Settings,
+    abort: &crate::engine::CancelToken,
+    stop: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<RunResult, String> {
+    let max_ms = settings.advanced.max_session_seconds * 1_000;
+    let mut pcm: Vec<f32> = Vec::new();
+    let mut result = RunResult::default();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(result);
+        }
+        let frame = match microphone.read_frame(stop) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(message) => {
+                result.capture_error = Some(message);
+                break;
+            }
+        };
+        pcm.extend_from_slice(&frame.pcm);
+        if frame.t_end_ms >= max_ms {
+            break;
+        }
+    }
+    if cancel.load(Ordering::Relaxed) || pcm.is_empty() {
+        return Ok(result);
+    }
+    let started = Instant::now();
+    let raw = engine.transcribe_cancellable(&pcm, abort)?;
+    let formatted = format_finalized(&raw, settings.advanced.smart_formatting);
+    result.segments = 1;
+    result.fed_ms = (pcm.len() as u64) * 1_000 / 16_000;
+    result.max_feed_ms = started.elapsed().as_millis() as u64;
+    if !formatted.is_empty() {
+        emit(
+            app,
+            SessionEvent::Interim {
+                text: formatted.clone(),
+            },
+        );
+    }
+    result.text = formatted;
+    Ok(result)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_gated(
     app: &AppHandle,
     engine: &mut Engine,
@@ -642,10 +703,12 @@ fn run_gated(
 ) -> Result<RunResult, String> {
     let cue = &settings.advanced.cue;
     let mut result = RunResult::default();
-    // Split at the short pre-cue pause; hold a cue candidate until the longer
-    // confirmation pause completes.
+    // Split at a real pause (>= 450 ms) so normal mid-sentence breaths do not
+    // hard-reset Parakeet's punctuation context when spoken controls are on.
     let boundary = if settings.advanced.cues_enabled {
-        cue.pre_gap_ms.clamp(1, cue.confirm_ms.saturating_sub(1))
+        cue.pre_gap_ms
+            .max(450)
+            .clamp(1, cue.confirm_ms.saturating_sub(1))
     } else {
         settings.advanced.utterance_end_ms
     };
@@ -728,7 +791,7 @@ fn run_gated(
                 match action {
                     Some(action) => pending = Some((action, text.to_owned(), last_speech_ms)),
                     None => {
-                        let formatted = format_committed(text, settings.advanced.smart_formatting);
+                        let formatted = format_finalized(text, settings.advanced.smart_formatting);
                         if !formatted.is_empty() {
                             segment_stack.push(formatted.clone());
                             append(&mut session_text, &formatted, app);
@@ -822,7 +885,7 @@ fn run_gated(
         }
     }
     if let Some((_, text, _)) = pending.take() {
-        let formatted = format_committed(&text, settings.advanced.smart_formatting);
+        let formatted = format_finalized(&text, settings.advanced.smart_formatting);
         append(&mut session_text, &formatted, app);
     }
     result.text = session_text;
@@ -933,7 +996,7 @@ fn run_continuous(
     } else {
         outcome.final_text
     };
-    let text = format_committed(&raw_text, settings.advanced.smart_formatting);
+    let text = format_finalized(&raw_text, settings.advanced.smart_formatting);
     Ok(RunResult {
         text,
         cue,

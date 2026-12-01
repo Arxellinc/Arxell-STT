@@ -218,7 +218,8 @@ impl StreamPreset {
 
     pub fn right_ms(self) -> i64 {
         match self {
-            Self::Efficient | Self::Responsive => 160,
+            Self::Responsive => 160,
+            Self::Efficient => 560,
             Self::Accurate => 1_040,
         }
     }

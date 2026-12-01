@@ -229,6 +229,7 @@ mod tests {
 
     fn test_config() -> CueConfig {
         CueConfig {
+            pre_gap_ms: 250,
             inactivity_ms: 3_000,
             ..CueConfig::default()
         }

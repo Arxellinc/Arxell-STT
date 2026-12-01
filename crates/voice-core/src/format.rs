@@ -797,6 +797,57 @@ pub fn format_text(input: &str) -> String {
     out
 }
 
+const QUESTION_STARTERS: &[&str] = &[
+    "what", "who", "where", "when", "why", "how", "is", "are", "was", "were", "do", "does", "did",
+    "can", "could", "would", "will", "should", "have", "has",
+];
+
+/// Ensure a finalized utterance has leading capitalization and terminal
+/// punctuation (`.` or `?` for clear questions) when the recognizer omitted it.
+/// Leaves single-word fragments, paths/identifiers, and already-punctuated text intact.
+pub fn finalize_punctuation(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let first_word = trimmed.split_whitespace().next().unwrap_or("");
+    let looks_like_code =
+        first_word.contains('/') || first_word.contains('\\') || first_word.contains('_');
+    let mut out = if looks_like_code {
+        trimmed.to_owned()
+    } else {
+        capitalize_first_alpha(trimmed)
+    };
+    let word_count = out.split_whitespace().count();
+    let ends_punct = out.ends_with(|c: char| {
+        matches!(
+            c,
+            '.' | '!' | '?' | ':' | ';' | ',' | '"' | '\'' | ')' | ']' | '\n'
+        )
+    });
+    if word_count >= 2 && !ends_punct && !looks_like_code {
+        // Inspect the last sentence segment (after any prior `. ! ? \n`).
+        let tail = out
+            .rsplit(['.', '!', '?', '\n'])
+            .next()
+            .unwrap_or(&out)
+            .trim();
+        let mut words = tail.split_whitespace().map(|w| {
+            w.trim_matches(|c: char| c.is_ascii_punctuation())
+                .to_ascii_lowercase()
+        });
+        let first = words.next().unwrap_or_default();
+        let second = words.next().unwrap_or_default();
+        let is_question = QUESTION_STARTERS.contains(&first.as_str())
+            && !matches!(
+                (first.as_str(), second.as_str()),
+                ("how", "to") | ("what", "a") | ("what", "an")
+            );
+        out.push(if is_question { '?' } else { '.' });
+    }
+    out
+}
+
 /// Return the leading byte slice of `raw` safe to stream-deliver without
 /// prematurely typing words that could still complete a multi-word spoken
 /// punctuation phrase or number run.
@@ -951,6 +1002,29 @@ mod tests {
             "One of my friends has two cats"
         );
         assert_eq!(format_text("Oh really"), "Oh really");
+    }
+
+    #[test]
+    fn finalize_punctuation_rescues_missing_periods_and_questions() {
+        assert_eq!(
+            finalize_punctuation("please check the build"),
+            "Please check the build."
+        );
+        assert_eq!(
+            finalize_punctuation("can you check the build"),
+            "Can you check the build?"
+        );
+        assert_eq!(
+            finalize_punctuation("how does this work"),
+            "How does this work?"
+        );
+        assert_eq!(
+            finalize_punctuation("how to configure this"),
+            "How to configure this."
+        );
+        assert_eq!(finalize_punctuation("Already done!"), "Already done!");
+        assert_eq!(finalize_punctuation("hello"), "Hello");
+        assert_eq!(finalize_punctuation("src/main_test"), "src/main_test");
     }
 
     #[test]
