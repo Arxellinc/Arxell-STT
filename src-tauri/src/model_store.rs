@@ -25,7 +25,7 @@ pub struct ModelSpec {
     pub size: u64,
 }
 
-pub const MODEL_NAME: &str = "Parakeet Unified · English · Q4_K_M";
+pub const MODEL_NAME: &str = "Parakeet Unified · English (Q4)";
 pub const FILE_NAME: &str = "parakeet-unified-en-0.6b-Q4_K_M.gguf";
 
 pub const MODELS: &[ModelSpec] = &[
@@ -39,7 +39,7 @@ pub const MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         id: "moonshine-streaming-small",
-        name: "Moonshine Small · English · Q8_0",
+        name: "Moonshine Small · English (Q8)",
         file_name: "moonshine-streaming-small-Q8_0.gguf",
         url: "https://huggingface.co/handy-computer/moonshine-streaming-small-gguf/resolve/e53f28b0cb90308390c852068b950a1aadd238b0/moonshine-streaming-small-Q8_0.gguf",
         sha256: "d03670f69629b649085d0f44a63d97668b4119117cc9611a4e4ad94341713dfc",
@@ -47,7 +47,7 @@ pub const MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         id: "moonshine-streaming-tiny",
-        name: "Moonshine Tiny · English · Q8_0",
+        name: "Moonshine Tiny · English (Q8)",
         file_name: "moonshine-streaming-tiny-Q8_0.gguf",
         url: "https://huggingface.co/handy-computer/moonshine-streaming-tiny-gguf/resolve/4125c28c22a76494162094ab3566387cd92fb2f5/moonshine-streaming-tiny-Q8_0.gguf",
         sha256: "930e4622ad3a24158b91406c30c977fa6a26b34cb32d6ac3e57cfb23383a869e",

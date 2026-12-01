@@ -105,9 +105,9 @@ window.__TAURI__ = {
     if (name === "end_shortcut_capture") { shortcutCapture = false; return; }
     if (name === "input_devices") return [{name:"Test microphone"}];
     if (name === "model_catalogue") return [
-      {id:"parakeet-unified-en-0.6b", name:"Parakeet Unified · English · Q4_K_M", path:"/models/parakeet.gguf", size:477274496, installed: Boolean(window.__modelInstalled)},
-      {id:"moonshine-streaming-small", name:"Moonshine Small · English · Q8_0", path:"/models/moonshine-streaming-small-Q8_0.gguf", size:198506848, installed: false},
-      {id:"moonshine-streaming-tiny", name:"Moonshine Tiny · English · Q8_0", path:"/models/moonshine-streaming-tiny-Q8_0.gguf", size:50462816, installed: false},
+      {id:"parakeet-unified-en-0.6b", name:"Parakeet Unified · English (Q4)", path:"/models/parakeet.gguf", size:477274496, installed: Boolean(window.__modelInstalled)},
+      {id:"moonshine-streaming-small", name:"Moonshine Small · English (Q8)", path:"/models/moonshine-streaming-small-Q8_0.gguf", size:198506848, installed: false},
+      {id:"moonshine-streaming-tiny", name:"Moonshine Tiny · English (Q8)", path:"/models/moonshine-streaming-tiny-Q8_0.gguf", size:50462816, installed: false},
     ];
     if (name === "select_model") {
       const catalogue = await window.__TAURI__.core.invoke("model_catalogue");
@@ -118,7 +118,7 @@ window.__TAURI__ = {
       if (!target.installed) testSetDownload('starting');
       return structuredClone(config);
     }
-    if (name === "model_status") return {loaded_model:'Parakeet Unified · English · Q4_K_M', model_state:window.testModelState, snapshot:JSON.parse(sessionStorage.getItem('fixture-snapshot') || 'null')};
+    if (name === "model_status") return {loaded_model:'Parakeet Unified · English (Q4)', model_state:window.testModelState, snapshot:JSON.parse(sessionStorage.getItem('fixture-snapshot') || 'null')};
     if (name === "preload_model" || name === "reauthorize_shortcut") return;
     if (name === "start_dictation") {
       if (shortcutCapture) throw new Error("Finish recording the shortcut first");
@@ -127,7 +127,7 @@ window.__TAURI__ = {
       ++id;
       sessionStorage.setItem('fixture-last-session-id', String(id));
       queueMicrotask(() => {
-        testEmit("model-state", {name:"Parakeet Unified · English · Q4_K_M", state:"ready"});
+        testEmit("model-state", {name:"Parakeet Unified · English (Q4)", state:"ready"});
         testEmit("session-event", {session_id:id, kind:"state", state:"listening"});
         testEmit("session-event", {session_id:id, kind:"interim", text:"Test transcript"});
       });
