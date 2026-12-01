@@ -50,75 +50,6 @@ pub fn end_capture(state: &crate::app::AppState) {
     }
 }
 
-#[cfg(test)]
-mod capture_tests {
-    use super::*;
-    use crate::app::{AppState, SessionHandle};
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
-    #[test]
-    fn capture_is_transient_and_does_not_change_the_saved_binding() {
-        let state = AppState::default();
-        state.settings.lock().unwrap().shortcut = "Ctrl+Shift+Space".into();
-        begin_capture(&state).unwrap();
-        assert!(state.shortcut_capture.load(Ordering::Acquire));
-        state.shortcut_held.store(true, Ordering::Release);
-        end_capture(&state);
-        assert!(!state.shortcut_capture.load(Ordering::Acquire));
-        assert!(!state.shortcut_held.load(Ordering::Acquire));
-        assert_eq!(state.settings.lock().unwrap().shortcut, "Ctrl+Shift+Space");
-        // Reload/focus changes when not capturing must not reset a held toggle.
-        state.shortcut_held.store(true, Ordering::Release);
-        end_capture(&state);
-        assert!(state.shortcut_held.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn capture_refuses_an_active_session() {
-        let state = AppState::default();
-        *state.session.lock().unwrap() = Some(SessionHandle {
-            stop: Arc::new(AtomicBool::new(false)),
-            cancel: Arc::new(AtomicBool::new(false)),
-            abort: crate::engine::CancelToken::new(),
-            running: Arc::new(AtomicBool::new(true)),
-            thread: std::thread::spawn(|| {}),
-        });
-        assert!(begin_capture(&state).is_err());
-        assert!(!state.shortcut_capture.load(Ordering::Acquire));
-        state
-            .session
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap()
-            .thread
-            .join()
-            .unwrap();
-    }
-
-    #[test]
-    fn recorded_native_key_names_are_accepted() {
-        for value in [
-            "Ctrl+Shift+Space",
-            "Super+K",
-            "Alt+1",
-            "Ctrl+Shift+Equal",
-            "Ctrl+NumpadAdd",
-            "Alt+F24",
-            "Ctrl+ArrowUp",
-            "Ctrl+Escape",
-            "F8",
-            "F24",
-        ] {
-            assert!(validate(value).is_ok(), "{value}");
-        }
-        assert!(validate("Space").is_err());
-        assert!(validate("Ctrl+F25").is_err());
-        assert!(validate("F25").is_err());
-    }
-}
-
 fn toggle(app: &AppHandle) {
     let state = app.state::<crate::app::AppState>();
     if state.shortcut_capture.load(Ordering::Acquire) {
@@ -567,5 +498,74 @@ mod wayland {
                 assert_eq!(super::trigger(value), expected);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use crate::app::{AppState, SessionHandle};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn capture_is_transient_and_does_not_change_the_saved_binding() {
+        let state = AppState::default();
+        state.settings.lock().unwrap().shortcut = "Ctrl+Shift+Space".into();
+        begin_capture(&state).unwrap();
+        assert!(state.shortcut_capture.load(Ordering::Acquire));
+        state.shortcut_held.store(true, Ordering::Release);
+        end_capture(&state);
+        assert!(!state.shortcut_capture.load(Ordering::Acquire));
+        assert!(!state.shortcut_held.load(Ordering::Acquire));
+        assert_eq!(state.settings.lock().unwrap().shortcut, "Ctrl+Shift+Space");
+        // Reload/focus changes when not capturing must not reset a held toggle.
+        state.shortcut_held.store(true, Ordering::Release);
+        end_capture(&state);
+        assert!(state.shortcut_held.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn capture_refuses_an_active_session() {
+        let state = AppState::default();
+        *state.session.lock().unwrap() = Some(SessionHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            abort: crate::engine::CancelToken::new(),
+            running: Arc::new(AtomicBool::new(true)),
+            thread: std::thread::spawn(|| {}),
+        });
+        assert!(begin_capture(&state).is_err());
+        assert!(!state.shortcut_capture.load(Ordering::Acquire));
+        state
+            .session
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap()
+            .thread
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn recorded_native_key_names_are_accepted() {
+        for value in [
+            "Ctrl+Shift+Space",
+            "Super+K",
+            "Alt+1",
+            "Ctrl+Shift+Equal",
+            "Ctrl+NumpadAdd",
+            "Alt+F24",
+            "Ctrl+ArrowUp",
+            "Ctrl+Escape",
+            "F8",
+            "F24",
+        ] {
+            assert!(validate(value).is_ok(), "{value}");
+        }
+        assert!(validate("Space").is_err());
+        assert!(validate("Ctrl+F25").is_err());
+        assert!(validate("F25").is_err());
     }
 }
