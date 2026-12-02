@@ -127,6 +127,9 @@ impl Owner {
                 while !worker_stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut socket, _)) => {
+                            // macOS/BSD inherits O_NONBLOCK from the listener; switch back to
+                            // blocking mode so read/write timeouts apply reliably.
+                            let _ = socket.set_nonblocking(false);
                             let result = serve(&mut socket, &endpoint.token, &dispatch);
                             let _ = write_message(
                                 &mut socket,

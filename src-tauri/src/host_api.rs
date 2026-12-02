@@ -84,6 +84,7 @@ impl ApiServer {
                 while !worker_stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((socket, _)) => {
+                            let _ = socket.set_nonblocking(false);
                             if count.load(Ordering::Relaxed) >= 4 {
                                 continue;
                             }
