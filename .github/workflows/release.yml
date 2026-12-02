@@ -12,6 +12,8 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.draft_release.outputs.release_id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,6 +39,25 @@ jobs:
           cargo test --locked -p voice-core -p voice-daemon --no-default-features
           cargo test --locked -p voice-core -p voice-daemon --no-default-features --features bundles,lan
           cargo clippy --locked -p voice-core -p voice-daemon --no-default-features --features bundles,lan --all-targets -- -D warnings
+      - name: Create or reuse draft GitHub release
+        id: draft_release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\") | .id][0] // empty")
+          if [ -n "$existing_id" ]; then
+            echo "release_id=$existing_id" >> "$GITHUB_OUTPUT"
+          else
+            created_id=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${GITHUB_REF_NAME}" \
+              -f name="Arxell Speak ${GITHUB_REF_NAME}" \
+              -F draft=true \
+              -F prerelease=false \
+              -F generate_release_notes=true \
+              --jq .id)
+            echo "release_id=$created_id" >> "$GITHUB_OUTPUT"
+          fi
 
   publish:
     needs: verify
@@ -54,6 +75,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+      - name: Configure macOS deployment target
+        if: matrix.platform == 'macos-latest'
+        run: echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
       - name: Install Linux build dependencies (Vulkan toolchain included)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -121,11 +145,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Arxell Speak ${{ github.ref_name }}"
-          releaseDraft: false
+          releaseId: ${{ needs.verify.outputs.release_id }}
+          releaseDraft: true
           prerelease: false
-          args: ${{ matrix.platform == 'ubuntu-22.04' && '--config target/linux-package.json' || '' }}
+          args: ${{ matrix.platform == 'ubuntu-22.04' && '--ci --config target/linux-package.json' || '--ci' }}
       - name: Build Windows installers for SignPath signing
         if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
@@ -175,7 +198,7 @@ jobs:
           if ($files.Count -eq 0) { throw "No signed Windows installer files found." }
           gh release view "${{ github.ref_name }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create "${{ github.ref_name }}" --title "Arxell Speak ${{ github.ref_name }}" --generate-notes $files
+            gh release create "${{ github.ref_name }}" --draft --title "Arxell Speak ${{ github.ref_name }}" --generate-notes $files
           } else {
             gh release upload "${{ github.ref_name }}" --clobber $files
           }
@@ -195,3 +218,26 @@ jobs:
         with:
           name: windows-msix-x64
           path: target\release\bundle\msix\*.msix
+
+  finalize:
+    needs: [verify, publish]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all platform installers and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.verify.outputs.release_id }}
+        run: |
+          assets=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.assets[].name')
+          echo "Uploaded release assets:"
+          echo "$assets"
+          grep -q '\.deb$' <<<"$assets"
+          grep -q '\.AppImage$' <<<"$assets"
+          grep -q '\.dmg$' <<<"$assets"
+          grep -q '\.msi$' <<<"$assets"
+          grep -q '\.exe$' <<<"$assets"
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            -f make_latest=true >/dev/null
+          echo "Published ${GITHUB_REF_NAME} with verified Linux, macOS, and Windows assets."

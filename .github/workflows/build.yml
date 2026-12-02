@@ -2,6 +2,8 @@ name: build
 
 on:
   push:
+    branches:
+      - "**"
   pull_request:
   workflow_dispatch:
 
@@ -127,18 +129,27 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+      - name: Install frontend tooling
+        run: npm ci
       - name: Test
         working-directory: src-tauri
         run: cargo test --workspace --locked
       - name: Lint
         working-directory: src-tauri
         run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - name: Build
-        working-directory: src-tauri
-        run: cargo build --locked --release
+      - name: Build macOS app and DMG bundles
+        run: |
+          npx --no-install tauri build --ci
+          test -d "target/release/bundle/macos/Arxell Speak.app"
+          ls target/release/bundle/dmg/*.dmg

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-01
+
+### Fixed
+- **macOS release builds and runtime IPC stability:**
+  - Linked Apple Clang's compiler runtime (`-fapple-link-rtlib`) on macOS so `ggml-metal` `@available(...)` availability checks (`___isPlatformVersionAtLeast`) link cleanly under `minimumSystemVersion: "11.0"`.
+  - Set `minimumSystemVersion` to `11.0` for C++17 `std::filesystem` compatibility and reset accepted local IPC/API TCP sockets to blocking mode on macOS/BSD.
+  - Hardened CI and release workflows so macOS `.app` and `.dmg` bundles are verified in CI and releases remain in draft until Linux, macOS, and Windows installers are all attached.
+
 ## [0.3.2] - 2026-12-01
 
 ### Added
@@ -26,5 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Kept desktop-streamed text strictly monotonic across formatting and utterance finalization (`run_gated` and `run_continuous`) so minor punctuation, capitalization, or recognizer revisions no longer trigger an append-only ledger abort mid-session.
   - Aligned leading sentence capitalization between streaming and finalized smart formatting, and held back trailing context-guarded single punctuation words (`period`, `comma`, `colon`) until the following word disambiguates prose vs. punctuation.
 
-[Unreleased]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.5...HEAD
+[0.3.5]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.2...v0.3.5
 [0.3.2]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.1...v0.3.2
