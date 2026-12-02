@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-02
+
+### Fixed
+- **macOS bundle code signing and installation:**
+  - Enabled ad-hoc bundle signing (`APPLE_SIGNING_IDENTITY="-"`) in CI and releases (with optional Apple Developer ID + notarization auto-enabled when secrets are configured), sealing `Info.plist`, app resources, and the `com.apple.security.device.audio-input` microphone entitlement and verifying with `codesign --verify --deep --strict`.
+  - Added `install-macos.sh` and `SHA256SUMS-macos.txt` release assets for one-command SHA-256-verified Apple Silicon installation without browser quarantine, plus `xattr -cr` instructions for browser `.dmg` downloads.
+
 ## [0.3.5] - 2026-12-01
 
 ### Fixed
@@ -34,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Kept desktop-streamed text strictly monotonic across formatting and utterance finalization (`run_gated` and `run_continuous`) so minor punctuation, capitalization, or recognizer revisions no longer trigger an append-only ledger abort mid-session.
   - Aligned leading sentence capitalization between streaming and finalized smart formatting, and held back trailing context-guarded single punctuation words (`period`, `comma`, `colon`) until the following word disambiguates prose vs. punctuation.
 
-[Unreleased]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.2...v0.3.5
 [0.3.2]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.1...v0.3.2

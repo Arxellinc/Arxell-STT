@@ -3,7 +3,7 @@
 This document describes the code signing policy for **Arxell Speak** (`https://github.com/Arxellinc/Arxell-STT`).
 
 ## Signing provider
-Official Windows release binaries and installers for Arxell Speak use free code signing provided by [SignPath.io](https://signpath.io/), with a certificate issued by the [SignPath Foundation](https://signpath.org/) (once onboarding is active). Microsoft Store releases are packaged as MSIX and signed by Microsoft during Store certification.
+Official Windows release binaries and installers for Arxell Speak use free code signing provided by [SignPath.io](https://signpath.io/), with a certificate issued by the [SignPath Foundation](https://signpath.org/) (once onboarding is active). Microsoft Store releases are packaged as MSIX and signed by Microsoft during Store certification. macOS releases are bundle-signed in GitHub Actions (ad-hoc `-` with verified `codesign` integrity and `SHA256SUMS-macos.txt`, or `Developer ID Application` + Apple notarization when Apple Developer secrets are configured).
 
 ## Scope & build provenance
 - **Open-source license:** Arxell Speak is licensed under the [GNU Affero General Public License v3.0](../LICENSE) (`AGPL-3.0-or-later`). All source code is publicly hosted at [https://github.com/Arxellinc/Arxell-STT](https://github.com/Arxellinc/Arxell-STT).

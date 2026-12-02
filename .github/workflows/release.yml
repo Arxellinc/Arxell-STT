@@ -75,9 +75,53 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
-      - name: Configure macOS deployment target
+      - name: Configure macOS deployment target and signing
         if: matrix.platform == 'macos-latest'
-        run: echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+        env:
+          IN_CERT: ${{ secrets.APPLE_CERTIFICATE }}
+          IN_CERT_PW: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          IN_APPLE_ID: ${{ secrets.APPLE_ID }}
+          IN_APPLE_PW: ${{ secrets.APPLE_PASSWORD }}
+          IN_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IN_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          IN_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          IN_API_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
+          if [ -n "$IN_CERT" ]; then
+            if [ -z "$IN_CERT_PW" ] || [ -z "$IN_IDENTITY" ]; then
+              echo "::error::APPLE_CERTIFICATE is set, so APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY are also required."
+              exit 1
+            fi
+            clean_cert=$(printf '%s' "$IN_CERT" | tr -d '[:space:]')
+            echo "APPLE_CERTIFICATE=$clean_cert" >> "$GITHUB_ENV"
+            eof_pw="EOF_$(uuidgen)"
+            printf 'APPLE_CERTIFICATE_PASSWORD<<%s\n%s\n%s\n' "$eof_pw" "$IN_CERT_PW" "$eof_pw" >> "$GITHUB_ENV"
+            eof_id="EOF_$(uuidgen)"
+            printf 'APPLE_SIGNING_IDENTITY<<%s\n%s\n%s\n' "$eof_id" "$IN_IDENTITY" "$eof_id" >> "$GITHUB_ENV"
+            if [ -n "$IN_API_KEY" ] && [ -n "$IN_API_ISSUER" ] && [ -n "$IN_API_P8" ]; then
+              key_path="$RUNNER_TEMP/AuthKey_${IN_API_KEY}.p8"
+              umask 077
+              printf '%s\n' "$IN_API_P8" > "$key_path"
+              echo "APPLE_API_KEY=$IN_API_KEY" >> "$GITHUB_ENV"
+              echo "APPLE_API_ISSUER=$IN_API_ISSUER" >> "$GITHUB_ENV"
+              echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+            elif [ -n "$IN_APPLE_ID" ] && [ -n "$IN_APPLE_PW" ] && [ -n "$IN_TEAM_ID" ]; then
+              echo "APPLE_ID=$IN_APPLE_ID" >> "$GITHUB_ENV"
+              echo "APPLE_TEAM_ID=$IN_TEAM_ID" >> "$GITHUB_ENV"
+              eof_apw="EOF_$(uuidgen)"
+              printf 'APPLE_PASSWORD<<%s\n%s\n%s\n' "$eof_apw" "$IN_APPLE_PW" "$eof_apw" >> "$GITHUB_ENV"
+            elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              echo "::error::macOS notarization secrets missing: configure either (APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_P8) or (APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID)."
+              exit 1
+            fi
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "::notice::APPLE_CERTIFICATE secret not configured; using ad-hoc bundle signing (-)."
+          else
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          fi
       - name: Install Linux build dependencies (Vulkan toolchain included)
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -149,6 +193,32 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.platform == 'ubuntu-22.04' && '--ci --config target/linux-package.json' || '--ci' }}
+      - name: Verify macOS signature, DMG integrity, and upload installer helpers
+        if: matrix.platform == 'macos-latest'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUIRE_NOTARIZATION: ${{ secrets.APPLE_CERTIFICATE != '' && 'true' || 'false' }}
+        run: |
+          codesign --verify --deep --strict --verbose=4 "target/release/bundle/macos/Arxell Speak.app"
+          if [ "$REQUIRE_NOTARIZATION" = "true" ]; then
+            xcrun stapler validate "target/release/bundle/macos/Arxell Speak.app"
+            spctl -a -vvv -t open "target/release/bundle/macos/Arxell Speak.app"
+          fi
+          dmg_path=$(ls target/release/bundle/dmg/*.dmg | head -n1)
+          hdiutil verify "$dmg_path"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            asset_dmg="Arxell.Speak_${version}_aarch64.dmg"
+            digest=$(shasum -a 256 "$dmg_path" | awk '{print $1}')
+            printf '%s  %s\n' "$digest" "$asset_dmg" > "$RUNNER_TEMP/SHA256SUMS-macos.txt"
+            cat "$RUNNER_TEMP/SHA256SUMS-macos.txt"
+            gh release upload "${GITHUB_REF_NAME}" --clobber \
+              scripts/install-macos.sh \
+              "$RUNNER_TEMP/SHA256SUMS-macos.txt"
+          fi
+      - name: Remove temporary App Store Connect API key
+        if: always() && matrix.platform == 'macos-latest'
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
       - name: Build Windows installers for SignPath signing
         if: matrix.platform == 'windows-latest' && vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
@@ -228,6 +298,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.verify.outputs.release_id }}
+          IS_NOTARIZED: ${{ secrets.APPLE_CERTIFICATE != '' && 'true' || 'false' }}
         run: |
           assets=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.assets[].name')
           echo "Uploaded release assets:"
@@ -235,9 +306,34 @@ jobs:
           grep -q '\.deb$' <<<"$assets"
           grep -q '\.AppImage$' <<<"$assets"
           grep -q '\.dmg$' <<<"$assets"
+          grep -q '^install-macos\.sh$' <<<"$assets"
+          grep -q '^SHA256SUMS-macos\.txt$' <<<"$assets"
           grep -q '\.msi$' <<<"$assets"
           grep -q '\.exe$' <<<"$assets"
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
-            -F draft=false \
-            -f make_latest=true >/dev/null
+          if [ "$IS_NOTARIZED" != "true" ]; then
+            current_body=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.body // ""')
+            macos_note=$(printf '%s\n' \
+              '### macOS Installation (Apple Silicon)' \
+              '' \
+              'Install in one command (downloads the `.dmg`, verifies `SHA256SUMS-macos.txt`, and installs to `/Applications` without browser quarantine):' \
+              '' \
+              '```sh' \
+              'curl -fsSL https://github.com/Arxellinc/Arxell-STT/releases/latest/download/install-macos.sh | sh' \
+              '```' \
+              '' \
+              'If you downloaded the `.dmg` in a web browser instead, drag **Arxell Speak.app** to **Applications** and clear macOS browser quarantine once:' \
+              '' \
+              '```sh' \
+              'xattr -cr "/Applications/Arxell Speak.app"' \
+              '```')
+            new_body=$(printf '%s\n\n---\n\n%s' "$macos_note" "$current_body")
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+              -f body="$new_body" \
+              -F draft=false \
+              -f make_latest=true >/dev/null
+          else
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+              -F draft=false \
+              -f make_latest=true >/dev/null
+          fi
           echo "Published ${GITHUB_REF_NAME} with verified Linux, macOS, and Windows assets."

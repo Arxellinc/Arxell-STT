@@ -21,6 +21,14 @@ Arxell Speak turns your voice into text and types it straight into whatever app 
 ## Getting started
 
 1. Download the installer for **Windows**, **macOS**, or **Linux** from [GitHub Releases](https://github.com/Arxellinc/Arxell-STT/releases).
+   - **macOS (Apple Silicon) recommended one-line install** (verifies SHA-256 and avoids browser quarantine warnings):
+     ```sh
+     curl -fsSL https://github.com/Arxellinc/Arxell-STT/releases/latest/download/install-macos.sh | sh
+     ```
+     If you download the `.dmg` in a browser instead, drag **Arxell Speak.app** to **Applications** and clear macOS quarantine once:
+     ```sh
+     xattr -cr "/Applications/Arxell Speak.app"
+     ```
 2. Open Arxell Speak — on first launch, it automatically downloads the default speech model (an internet connection is only needed for model downloads).
 3. Pick a global shortcut in **Settings**, click into any text field, and start talking.
 
