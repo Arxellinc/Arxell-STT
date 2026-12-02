@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-02
+
+### Changed
+- **History collapsed by default & fluid layout:** Arxell Speak now opens in a compact single-box view with transcription history collapsed by default; when expanded, history grows only as needed (up to 55% of the window) so there is no empty gap below the active transcript.
+- **macOS external typing defaults off:** `"Type into other apps"` now defaults to off on macOS (keeping Windows and Linux unchanged). Manually enabling it on macOS shows a short modal explaining why Accessibility permission is needed and prompts to grant it.
+
+### Fixed
+- **Dismissible notifications that push content down:** Added right-aligned dismiss (`×`) buttons to all top notification bars and the footer message bar, suppressed `"Desktop target unavailable"` whenever `"Type into other apps"` is disabled, and adjusted compact window height so top notifications push content down instead of clipping it.
+- **Cross-platform UI polish:** Replaced `window.confirm()` calls with a themed confirmation modal for `WKWebView` compatibility, fixed live macOS Accessibility status detection, hid Wayland-only shortcut permission controls on macOS/Windows, rendered macOS `⌘` in shortcuts, allowed setup banner messages to wrap, refreshed microphones when opening Settings, and enabled `Escape` to close Settings.
+
 ## [0.3.6] - 2026-12-02
 
 ### Fixed
@@ -41,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Kept desktop-streamed text strictly monotonic across formatting and utterance finalization (`run_gated` and `run_continuous`) so minor punctuation, capitalization, or recognizer revisions no longer trigger an append-only ledger abort mid-session.
   - Aligned leading sentence capitalization between streaming and finalized smart formatting, and held back trailing context-guarded single punctuation words (`period`, `comma`, `colon`) until the following word disambiguates prose vs. punctuation.
 
-[Unreleased]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.6...HEAD
+[Unreleased]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.7...HEAD
+[0.3.7]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.2...v0.3.5
 [0.3.2]: https://github.com/Arxellinc/Arxell-STT/compare/v0.3.1...v0.3.2

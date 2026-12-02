@@ -117,7 +117,7 @@ let restartInProgress = false;
 let displayedSessionId = 0;
 let resumingCurrent = false;
 let historyCount = 50;
-let historyVisible = true;
+let historyVisible = false;
 let historyChain = Promise.resolve();
 let historyRender = 0;
 const expandedHistory = new Set();
@@ -223,7 +223,7 @@ const TIPS = {
   "advanced.spoken_submit_enabled": "When Voice commands are enabled, saying 'send', 'submit', 'enter', 'send it', or 'send message' after a pause (followed by at least 1 s of silence) presses Enter in chat/web apps. Resuming speech cancels it; always blocked in terminals.",
   sounds_enabled: "Plays a short, gentle ascending chime when recording starts and a matching descending chime when recording stops.",
   "advanced.x11_keyboard_enabled": "Opt-in XTest keyboard delivery for X11 sessions (which have no system permission dialog). Focus is verified before each chunk.",
-  "desktop-permission": "Grants Wayland keyboard access so Arxell can type into browsers, Electron apps, and terminals. Consent is remembered across restarts.",
+  "desktop-permission": "Grants system keyboard/accessibility access so Arxell can type into other apps.",
   history_limit: "Maximum past transcriptions stored locally on disk. Lowering this permanently trims older entries; Unlimited caps at 10,000.",
   "clear-history": "Permanently deletes all saved past transcriptions while leaving your current active draft untouched.",
   theme: "Choose Dark mode, Light mode, or Auto to match your system appearance.",
@@ -310,8 +310,13 @@ function controlRow(entry) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Clear all";
-    button.addEventListener("click", () => {
-      if (!window.confirm("Permanently delete historical transcriptions? The current transcript will be kept.")) return;
+    button.addEventListener("click", () => action(async () => {
+      const confirmed = await confirmAction({
+        title: "Clear transcription history",
+        body: "Permanently delete all saved past transcriptions? Your current active transcript will be kept.",
+        confirmLabel: "Clear all",
+      });
+      if (!confirmed) return;
       queueHistory(async () => {
         await clearHistory();
         expandedHistory.clear();
@@ -319,7 +324,7 @@ function controlRow(entry) {
         await renderHistory();
         message("Transcription history cleared.");
       });
-    });
+    }));
     row.append(label, button);
     return row;
   }
@@ -522,6 +527,8 @@ const ALL_ROWS = SECTIONS.flatMap((section) => [...section.rows, ...(section.adv
 
 
 let deliveryFailure = null;
+let desktopPlatform = "";
+let desktopKeyboardReady = false;
 function message(text = "", error = false) {
   const failure = text ? null : deliveryFailure;
   const element = $("#message");
@@ -531,33 +538,51 @@ function message(text = "", error = false) {
     element.title += ` [${failure.stage}: ${failure.accepted_characters ?? 0} accepted by transport; ${failure.uncertain_characters ?? 0} uncertain; ${failure.unattempted_characters ?? 0} not attempted at failure]`;
   }
   element.hidden = !element.textContent;
+  const dismiss = $("#message-dismiss");
+  if (dismiss) dismiss.hidden = !element.textContent;
   const softNotice = Boolean(failure && failure.stage === "discovery" && !/grant (keyboard )?access|keyboard access/i.test(failure.detail || ""));
   element.classList.toggle("error", error || (Boolean(failure) && !softNotice));
   element.classList.toggle("notice", softNotice);
 }
 function showDeliveryFailure(failure = null) {
-  deliveryFailure = failure;
+  const desktopDisabled = Boolean(configuration && !configuration.advanced?.desktop_enabled);
+  const effective = desktopDisabled ? null : failure;
+  deliveryFailure = effective;
   message();
   const panel = $("#delivery-panel");
   const text = $("#delivery-message");
   const grant = $("#delivery-grant-access");
   if (!panel || !text) return;
   const needsGrant = Boolean(
-    failure && /grant (keyboard )?access|keyboard access/i.test(failure.detail || ""),
+    effective && /grant (keyboard )?access|keyboard access/i.test(effective.detail || ""),
   );
   if (!needsGrant) {
     panel.hidden = true;
     text.textContent = "";
     if (grant) grant.hidden = true;
+    syncTopBannersLayout();
     return;
   }
-  text.textContent = failure.detail ? `${failure.message} ${failure.detail}` : failure.message;
+  text.textContent = effective.detail ? `${effective.message} ${effective.detail}` : effective.message;
   if (grant) {
     grant.hidden = false;
     grant.disabled = false;
   }
   panel.hidden = false;
+  syncTopBannersLayout();
 }
+$("#message-dismiss")?.addEventListener("click", () => {
+  if (deliveryFailure) showDeliveryFailure(null);
+  else message("");
+});
+$("#recovery-dismiss")?.addEventListener("click", () => {
+  const panel = $("#recovery-panel");
+  if (panel) panel.hidden = true;
+  syncTopBannersLayout();
+});
+$("#delivery-dismiss")?.addEventListener("click", () => {
+  showDeliveryFailure(null);
+});
 function shortStateLabel(label) {
   const lower = String(label || "").toLowerCase();
   if (lower.startsWith("ready")) return "(ready)";
@@ -769,7 +794,11 @@ function loadedModel(name) {
   if (!name) $("#backend").textContent = "";
 }
 function formatShortcut(value) {
-  const parts = String(value || "").split("+").map((part) => part.trim()).filter(Boolean);
+  const parts = String(value || "").split("+").map((part) => {
+    const trimmed = part.trim();
+    if (desktopPlatform === "macOS" && /^super$/i.test(trimmed)) return "⌘";
+    return trimmed;
+  }).filter(Boolean);
   return parts.length ? parts.join(" + ") : "None";
 }
 function updateMicMeter(level = 0) {
@@ -843,6 +872,87 @@ field("advanced.spoken_submit_enabled")?.addEventListener("change", (event) => {
 field("theme")?.addEventListener("change", (event) => {
   applyThemeMode(event.currentTarget.value);
 });
+function confirmAction({ title = "Confirm", body = "", confirmLabel = "Confirm" } = {}) {
+  const dialog = $("#confirm-dialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return Promise.resolve(window.confirm(body));
+  }
+  $("#confirm-title").textContent = title;
+  $("#confirm-body").textContent = body;
+  $("#confirm-ok").textContent = confirmLabel;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      $("#confirm-ok").removeEventListener("click", onConfirm);
+      $("#confirm-cancel").removeEventListener("click", onCancel);
+      $("#confirm-close").removeEventListener("click", onCancel);
+      dialog.removeEventListener("cancel", onDialogCancel);
+      if (dialog.open) dialog.close();
+      resolve(result);
+    };
+    const onConfirm = () => finish(true);
+    const onCancel = () => finish(false);
+    const onDialogCancel = (event) => { event.preventDefault(); finish(false); };
+    $("#confirm-ok").addEventListener("click", onConfirm);
+    $("#confirm-cancel").addEventListener("click", onCancel);
+    $("#confirm-close").addEventListener("click", onCancel);
+    dialog.addEventListener("cancel", onDialogCancel);
+    if (!dialog.open) dialog.showModal();
+  });
+}
+function closeMacosDesktopModal({ revert = false } = {}) {
+  const dialog = $("#macos-permission-dialog");
+  if (revert) {
+    const input = field("advanced.desktop_enabled");
+    if (input) input.checked = false;
+  }
+  if (dialog?.open) dialog.close();
+}
+function openMacosDesktopModal() {
+  const dialog = $("#macos-permission-dialog");
+  const confirmButton = $("#macos-permission-confirm");
+  if (confirmButton) {
+    confirmButton.textContent = desktopKeyboardReady ? "Enable" : "Enable & Request Access";
+  }
+  if (dialog && typeof dialog.showModal === "function") {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    settingsDirty = true;
+    scheduleSave();
+  }
+}
+field("advanced.desktop_enabled")?.addEventListener("change", (event) => {
+  const input = event.currentTarget;
+  if (!input.checked) {
+    showDeliveryFailure(null);
+    return;
+  }
+  if (desktopPlatform === "macOS") {
+    event.stopPropagation();
+    openMacosDesktopModal();
+  }
+});
+$("#macos-permission-cancel")?.addEventListener("click", () => closeMacosDesktopModal({ revert: true }));
+$("#macos-permission-close")?.addEventListener("click", () => closeMacosDesktopModal({ revert: true }));
+$("#macos-permission-dialog")?.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeMacosDesktopModal({ revert: true });
+});
+$("#macos-permission-confirm")?.addEventListener("click", () => action(async () => {
+  closeMacosDesktopModal({ revert: false });
+  settingsDirty = true;
+  await enqueueSave({ announce: true, force: true });
+  if (!desktopKeyboardReady && invoke) {
+    message("Requesting Accessibility access. Complete the macOS prompt if one appears.");
+    const status = await invoke("prepare_desktop");
+    desktopKeyboardReady = Boolean(status.keyboard_ready);
+    if (status.keyboard_ready) showDeliveryFailure(null);
+    message(status.keyboard_ready ? "Accessibility access granted." : status.message);
+    await permissionSetup?.refresh();
+  }
+}));
 function showSettings() {
   for (const entry of ALL_ROWS) {
     if (entry.path === "accent_hue") continue;
@@ -900,6 +1010,9 @@ async function saveSettings({ announce = true, force = false } = {}) {
   const limitChanged = configuration.history_limit !== next.history_limit;
   const themeChanged = configuration.theme !== next.theme;
   configuration = next;
+  if (!next.advanced.desktop_enabled) {
+    showDeliveryFailure(null);
+  }
   if (themeChanged && next.theme === "auto") {
     await syncSystemTheme();
   }
@@ -971,6 +1084,7 @@ permissionSetup = new PermissionSetup({
   changed: () => {
     refreshStatus(); controls();
     updateKeyboardStatus();
+    syncTopBannersLayout();
     if (active && !pending && !permissionSetup.ready) stopSession();
   },
   notice: text => message(text),
@@ -987,8 +1101,12 @@ const recovery = new TranscriptRecovery({
   error: error => {
     $("#recovery-panel").hidden = false;
     $("#recovery-message").textContent = `Local recovery could not be saved: ${error}. Keep this window open; copy or export important text, then retry.`;
+    syncTopBannersLayout();
   },
-  saved: () => { $("#recovery-panel").hidden = true; },
+  saved: () => {
+    $("#recovery-panel").hidden = true;
+    syncTopBannersLayout();
+  },
 });
 $("#retry-recovery").addEventListener("click", () => recovery.retry());
 window.addEventListener("pagehide", () => recovery.flush());
@@ -996,18 +1114,36 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) recov
 
 let pinnedOnTop = false;
 let savedHistoryHeight = null;
+let lastCompactTargetHeight = null;
 const NO_HISTORY_HEIGHT = 210;
+
+function topBannersHeight() {
+  const container = $("#notifications");
+  return container ? Math.ceil(container.getBoundingClientRect().height) : 0;
+}
+function syncTopBannersLayout() {
+  if (!historyVisible && $("#settings")?.hidden && invoke) {
+    const target = NO_HISTORY_HEIGHT + topBannersHeight();
+    if (target !== lastCompactTargetHeight) {
+      syncHistoryWindowHeight(false);
+    }
+  }
+  resizeTranscript();
+}
 
 async function syncHistoryWindowHeight(showHistory) {
   if (!invoke || !$("#settings").hidden) return;
   const width = Math.max(window.innerWidth || 720, 360);
   try {
     if (!showHistory) {
-      if ((window.innerHeight || 0) > NO_HISTORY_HEIGHT + 40) {
+      const targetHeight = NO_HISTORY_HEIGHT + topBannersHeight();
+      if ((window.innerHeight || 0) > targetHeight + 40) {
         savedHistoryHeight = window.innerHeight;
       }
-      await invoke("set_window_size", { width, height: NO_HISTORY_HEIGHT });
+      lastCompactTargetHeight = targetHeight;
+      await invoke("set_window_size", { width, height: targetHeight });
     } else {
+      lastCompactTargetHeight = null;
       const height = Math.max(savedHistoryHeight || 520, 360);
       await invoke("set_window_size", { width, height });
     }
@@ -1035,6 +1171,7 @@ $("#settings-toggle").addEventListener("click", () => {
   $("#dictation").hidden = opening;
   $("#settings-toggle").setAttribute("aria-expanded", String(opening));
   if (opening) {
+    refreshInputDevices().catch(() => {});
     if (!historyVisible && invoke) {
       const width = Math.max(window.innerWidth || 720, 480);
       invoke("set_window_size", { width, height: Math.max(savedHistoryHeight || 520, 440) }).catch(() => {});
@@ -1120,7 +1257,12 @@ function cancelSession() {
 $("#cancel").addEventListener("click", cancelSession);
 document.addEventListener("keydown", (event) => {
   const key = [event.ctrlKey ? "Control" : "", event.altKey ? "Alt" : "", event.key].filter(Boolean).join("+");
-  if (active && !event.shiftKey && !event.metaKey && key === configuration?.cancel_key) { event.preventDefault(); cancelSession(); }
+  if (active && !event.shiftKey && !event.metaKey && key === configuration?.cancel_key) { event.preventDefault(); cancelSession(); return; }
+  if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey
+      && !$("#settings").hidden && !shortcutRecorder?.recording && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    $("#settings-toggle").click();
+  }
 });
 transcript.addEventListener("input", () => { resizeTranscript(); controls(); scheduleDraft(); });
 window.addEventListener("resize", resizeTranscript);
@@ -1181,16 +1323,34 @@ function updateKeyboardStatus() {
 async function refreshDesktopStatus() {
   if (!invoke) return;
   const status = await invoke("desktop_status");
+  desktopPlatform = status.platform || "";
+  desktopKeyboardReady = Boolean(status.keyboard_ready);
   $("#desktop-keyboard-status").textContent = status.keyboard_ready ? "Granted" : status.permission_required ? "Access required" : "Unavailable";
   $("#desktop-keyboard-status").title = status.message;
   $("#settings-version").textContent = appBuild ? `Build ${appBuild}` : "";
-  $("#desktop-permission").hidden = !status.permission_required;
+  $("#desktop-permission").hidden = !status.permission_required || Boolean(configuration && !configuration.advanced.desktop_enabled);
   const x11Row = field("advanced.x11_keyboard_enabled")?.closest(".setting-row");
   if (x11Row) x11Row.hidden = status.platform !== "Linux / X11";
+  const shortcutPermRow = $("#shortcut-permission-row");
+  if (shortcutPermRow) shortcutPermRow.hidden = status.platform !== "Linux / Wayland";
   const pinToggle = $("#pin-toggle");
   if (pinToggle) pinToggle.hidden = status.platform === "Linux / Wayland";
+  updateShortcutLabel();
   await permissionSetup.refresh();
   return status;
+}
+async function refreshInputDevices() {
+  if (!invoke || !configuration) return;
+  const select = field("microphone");
+  if (!select) return;
+  const current = select.value || configuration.microphone || "";
+  const microphones = await invoke("input_devices").catch(() => []);
+  while (select.options.length > 1) select.remove(1);
+  for (const { name } of microphones) select.add(new Option(name, name));
+  if (current && !microphones.some((m) => m.name === current)) {
+    select.add(new Option(`${current} (unavailable)`, current));
+  }
+  select.value = current;
 }
 $("#desktop-refresh").addEventListener("click", () => action(refreshDesktopStatus));
 $("#desktop-permission").addEventListener("click", (event) => action(async () => {
@@ -1201,6 +1361,7 @@ $("#desktop-permission").addEventListener("click", (event) => action(async () =>
     await flushSettings();
     message("Requesting keyboard access. Complete the system dialog if one appears.");
     const status = await invoke("prepare_desktop");
+    desktopKeyboardReady = Boolean(status.keyboard_ready);
     if (status.keyboard_ready) showDeliveryFailure();
     message(status.keyboard_ready ? "Keyboard access granted." : status.message);
   } finally {
@@ -1216,6 +1377,7 @@ $("#delivery-grant-access")?.addEventListener("click", (event) => action(async (
     await flushSettings();
     message("Requesting keyboard access. Complete the system dialog if one appears.");
     const status = await invoke("prepare_desktop");
+    desktopKeyboardReady = Boolean(status.keyboard_ready);
     if (status.keyboard_ready) showDeliveryFailure();
     message(status.keyboard_ready ? "Keyboard access granted." : status.message);
   } finally {
@@ -1236,10 +1398,16 @@ $("#regenerate-token").addEventListener("click", () => action(async () => {
   message("New token saved. Existing API clients were disconnected.");
 }));
 $("#reset").addEventListener("click", () => action(async () => {
-  if (!window.confirm("Restore defaults? Model files, transcripts and history retention will be kept.")) return;
+  const confirmed = await confirmAction({
+    title: "Restore defaults",
+    body: "Restore default settings? Your downloaded models, transcripts, and history retention will be kept.",
+    confirmLabel: "Restore defaults",
+  });
+  if (!confirmed) return;
   clearTimeout(saveTimer);
   saveTimer = 0;
   configuration = await invoke("reset_settings");
+  if (!configuration.advanced.desktop_enabled) showDeliveryFailure(null);
   settingsDirty = false;
   restartPending = false;
   restartInProgress = false;
@@ -1459,11 +1627,9 @@ async function init() {
     instanceId = info.instance_id || "unknown-process";
     await refreshDesktopStatus().catch((error) => message(String(error), true));
     configuration = await invoke("get_settings");
-    const microphones = await invoke("input_devices").catch(() => []);
-    for (const { name } of microphones) field("microphone").add(new Option(name, name));
-    if (configuration.microphone && !microphones.some((m) => m.name === configuration.microphone)) field("microphone").add(new Option(`${configuration.microphone} (unavailable)`, configuration.microphone));
-    historyVisible = configuration.history_visible ?? true;
-    updateHistoryVisibility(!historyVisible);
+    await refreshInputDevices();
+    historyVisible = configuration.history_visible ?? false;
+    updateHistoryVisibility(true);
     showSettings();
     await queueHistory(async () => {
       const draft = await loadDraft();
@@ -1511,7 +1677,7 @@ async function init() {
     await modelSetup.refresh();
     if (info.warning) message(info.warning, true);
     else if (!deliveryFailure && restoredDraft?.interrupted && !active) message("Recovered an interrupted transcript. Recording was not restarted; review the text before resuming.");
-    else if (!configuration.advanced.desktop_enabled && !deliveryFailure) message("External typing is off.");
+    else if (!configuration.advanced.desktop_enabled && !deliveryFailure && desktopPlatform !== "macOS") message("External typing is off.");
     // Safety net: startup already preloads, but recover from a missed event.
     invoke("preload_model").catch(() => {});
   } catch (error) { state("Setup needed", "bad"); message(String(error), true); }

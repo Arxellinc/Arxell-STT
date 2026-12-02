@@ -66,7 +66,7 @@ fn default_history_limit() -> u32 {
 }
 
 fn default_history_visible() -> bool {
-    true
+    false
 }
 
 fn default_cancel_key() -> String {
@@ -254,7 +254,7 @@ pub struct AdvancedSettings {
     pub utterance_end_ms: u64,
     pub cues_enabled: bool,
     pub diagnostics: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_desktop_enabled")]
     pub desktop_enabled: bool,
     #[serde(default = "default_true")]
     pub terminal_enabled: bool,
@@ -268,6 +268,10 @@ pub struct AdvancedSettings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_desktop_enabled() -> bool {
+    !cfg!(target_os = "macos")
 }
 
 impl Default for AdvancedSettings {
@@ -291,7 +295,7 @@ impl Default for AdvancedSettings {
             utterance_end_ms: 1_200,
             cues_enabled: false,
             diagnostics: false,
-            desktop_enabled: true,
+            desktop_enabled: default_desktop_enabled(),
             terminal_enabled: true,
             x11_keyboard_enabled: false,
             smart_formatting: true,
@@ -553,14 +557,19 @@ mod tests {
     }
 
     #[test]
-    fn desktop_and_terminal_typing_default_on_but_explicit_off_is_preserved() {
+    fn desktop_and_terminal_typing_defaults_and_explicit_overrides_are_preserved() {
         let mut settings = Settings::default();
         assert!(settings.advanced.terminal_enabled);
-        assert!(settings.advanced.desktop_enabled);
+        assert_eq!(
+            settings.advanced.desktop_enabled,
+            !cfg!(target_os = "macos")
+        );
         settings.validate().unwrap();
+        settings.advanced.desktop_enabled = true;
         settings.advanced.terminal_enabled = true;
         let json = serde_json::to_string(&settings).unwrap();
         let decoded: Settings = serde_json::from_str(&json).unwrap();
+        assert!(decoded.advanced.desktop_enabled);
         assert!(decoded.advanced.terminal_enabled);
         settings.advanced.desktop_enabled = false;
         settings.advanced.terminal_enabled = false;
@@ -593,7 +602,7 @@ mod tests {
         value.as_object_mut().unwrap().remove("history_visible");
         let mut settings: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(settings.history_limit, 10);
-        assert!(settings.history_visible);
+        assert!(!settings.history_visible);
         for limit in [0, 3, 5, 10, 20, 100] {
             settings.history_limit = limit;
             settings.validate().unwrap();

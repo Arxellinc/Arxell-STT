@@ -60,11 +60,15 @@ pub fn snapshot(state: &AppState, settings: &Settings) -> Snapshot {
             id: "desktop",
             label: "Typing into other applications",
             required: false,
-            ready: checks.desktop_verified && desktop.supported && desktop.keyboard_ready,
+            ready: desktop.supported
+                && desktop.keyboard_ready
+                && (checks.desktop_verified || cfg!(target_os = "macos")),
             message: if !settings.advanced.desktop_enabled {
                 "Disabled — in-app transcription only.".into()
-            } else if checks.desktop_verified && desktop.keyboard_ready {
-                "System input access verified for this app session.".into()
+            } else if (checks.desktop_verified || cfg!(target_os = "macos"))
+                && desktop.keyboard_ready
+            {
+                "System input access verified.".into()
             } else if !desktop.supported {
                 "Not supported on this desktop. Disable external typing or use a supported desktop."
                     .into()

@@ -146,7 +146,7 @@ pub struct Destination {
 impl Destination {
     pub fn capture(allow_terminal: bool) -> Result<Self, String> {
         if !unsafe { AXIsProcessTrusted() } {
-            return Err("Grant Accessibility permission in Settings → Desktop typing.".into());
+            return Err("Grant Accessibility permission in System Settings → Privacy & Security → Accessibility.".into());
         }
         if unsafe { IsSecureEventInputEnabled() } {
             return Err("Secure keyboard input is enabled; desktop typing is paused.".into());
@@ -378,7 +378,7 @@ pub fn status() -> super::DesktopStatus {
         permission_required: !ready,
         platform: "macOS",
         message: if ready {
-            "Accessibility granted. Real macOS application testing is still required.".into()
+            "Accessibility permission granted.".into()
         } else {
             "Grant Accessibility permission to Arxell in System Settings → Privacy & Security."
                 .into()

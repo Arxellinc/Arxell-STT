@@ -151,7 +151,7 @@ export class ShortcutRecorder {
       if (save && candidate) {
         this.input.value = candidate;
         await this.commit();
-        this.hint.textContent = "Shortcut saved. On Wayland, approve the system dialog if one appears.";
+        this.hint.textContent = "Shortcut saved.";
       } else {
         this.input.value = this.original;
         this.hint.textContent = save ? "No shortcut recorded. Previous shortcut kept." : "Recording cancelled. Previous shortcut kept.";

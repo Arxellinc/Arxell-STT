@@ -7,9 +7,17 @@ export class PermissionSetup {
     this.running = false;
     this.lastError = "";
     this.sequence = 0;
+    this.dismissedKey = "";
+    this.currentKey = "";
     this.panel = document.querySelector("#setup-panel");
     this.button = document.querySelector("#setup-permissions");
+    this.dismissButton = document.querySelector("#setup-dismiss");
     this.button.addEventListener("click", () => this.run());
+    this.dismissButton?.addEventListener("click", () => {
+      this.dismissedKey = this.currentKey;
+      this.panel.hidden = true;
+      this.changed();
+    });
   }
   get ready() { return Boolean(this.report?.ready && !this.report.busy && !this.running); }
   get busy() { return this.running || Boolean(this.report?.busy); }
@@ -17,7 +25,7 @@ export class PermissionSetup {
     const missing = (this.report?.checks || []).filter(check => check.required && !check.ready);
     const modelVisible = Boolean(this.model?.visible);
     const onlyModelLoading = Boolean(this.model?.loadingOnly) && !this.busy && !this.lastError && missing.every(check => check.id === "model");
-    this.panel.hidden = onlyModelLoading || (!modelVisible && (this.ready || (!this.report && !this.lastError && !this.busy)));
+    const shouldShow = !(onlyModelLoading || (!modelVisible && (this.ready || (!this.report && !this.lastError && !this.busy))));
     this.panel.setAttribute("aria-busy", String(this.busy));
     const names = { microphone: "microphone", desktop: "desktop input", shortcut: "global shortcut", model: "transcription model" };
     const required = missing.map(check => names[check.id] || check.label).join(", ");
@@ -29,6 +37,12 @@ export class PermissionSetup {
     message.hidden = modelVisible && !this.busy && !this.lastError && !missing.some(check => check.id !== "model");
     message.textContent = text;
     message.title = text;
+    const modelText = modelVisible ? (this.model?.label?.textContent || "") : "";
+    this.currentKey = shouldShow ? `${text}|${modelText}` : "";
+    if (!shouldShow || (this.dismissedKey && this.currentKey !== this.dismissedKey)) {
+      this.dismissedKey = "";
+    }
+    this.panel.hidden = !shouldShow || (Boolean(this.dismissedKey) && this.dismissedKey === this.currentKey);
     this.button.hidden = modelVisible && !this.busy && !this.lastError && !missing.some(check => check.id !== "model");
     this.button.disabled = !this.invoke || this.busy;
     this.button.textContent = this.busy ? "Waiting…" : this.lastError ? "Retry setup" : "Grant access";
